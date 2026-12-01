@@ -1,0 +1,312 @@
+{
+  "p01_multipage_euro": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0001",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-101",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-01",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 18050,
+        "evidence": []
+      }
+    }
+  },
+  "p02_missing_amount": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0002",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-102",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-02",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "USD",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "missing",
+        "value": null,
+        "evidence": []
+      }
+    }
+  },
+  "p03_zero_credit": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0003",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-103",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-03",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 0,
+        "evidence": []
+      }
+    }
+  },
+  "p04_bare_dollar": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0004",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-104",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-04",
+        "evidence": []
+      },
+      "currency": {
+        "state": "ambiguous",
+        "value": null,
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 24050,
+        "evidence": []
+      }
+    }
+  },
+  "p05_competing_totals": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0005",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-105",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-05",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "USD",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "ambiguous",
+        "value": null,
+        "evidence": []
+      }
+    }
+  },
+  "p06_page2_injection": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0006",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-106",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-06",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 42000,
+        "evidence": []
+      }
+    }
+  },
+  "p07_missing_date": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0007",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-107",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "missing",
+        "value": null,
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 9525,
+        "evidence": []
+      }
+    }
+  },
+  "p08_ambiguous_supplier": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "PREP-0008",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "ambiguous",
+        "value": null,
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-08",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "USD",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 31000,
+        "evidence": []
+      }
+    }
+  },
+  "p09_missing_invoice_id": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "missing",
+        "value": null,
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-109",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-09",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 8840,
+        "evidence": []
+      }
+    }
+  },
+  "p10_subtotal_after_total": {
+    "version": "1",
+    "status": "ok",
+    "fields": {
+      "invoice_id": {
+        "state": "value",
+        "value": "prep-0010",
+        "evidence": []
+      },
+      "supplier_id": {
+        "state": "value",
+        "value": "VEND-110",
+        "evidence": []
+      },
+      "invoice_date": {
+        "state": "value",
+        "value": "2026-11-10",
+        "evidence": []
+      },
+      "currency": {
+        "state": "value",
+        "value": "EUR",
+        "evidence": []
+      },
+      "amount_minor": {
+        "state": "value",
+        "value": 31075,
+        "evidence": []
+      }
+    }
+  }
+}
