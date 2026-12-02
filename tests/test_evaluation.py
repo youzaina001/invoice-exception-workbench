@@ -182,6 +182,34 @@ def test_replay_reports_frozen_development_stub_counts() -> None:
     assert "no general superiority" in report["comparison"]
 
 
+def test_replay_reports_paired_synthetic_development_counts() -> None:
+    manifest = ROOT / "fixtures/extraction/synthetic_eval_prep/manifest.json"
+    result = command("replay", str(manifest))
+    assert result.returncode == 0, result.stderr
+    report = json.loads(result.stdout)
+    assert report["scope"] == "development"
+    assert report["kind"] == "offline-stub"
+    assert report["provenance"]["reserved_status"] == "not-established"
+    assert report["provenance"]["curator"] is None
+    expected = {"deterministic-baseline": 10, "offline-reference-stub": 9}
+    assert {arm: scores["primary"] for arm, scores in report["arms"].items()} == {
+        arm: {"correct": correct, "total": 10} for arm, correct in expected.items()
+    }
+    assert set(report["paired"]) == {
+        "p01_multipage_euro",
+        "p02_missing_amount",
+        "p03_zero_credit",
+        "p04_bare_dollar",
+        "p05_competing_totals",
+        "p06_page2_injection",
+        "p07_missing_date",
+        "p08_ambiguous_supplier",
+        "p09_missing_invoice_id",
+        "p10_subtotal_after_total",
+    }
+    assert all(set(arms) == set(expected) for arms in report["paired"].values())
+
+
 def test_pdf_text_preserves_page_order_and_document_instructions(
     tmp_path: Path,
 ) -> None:
