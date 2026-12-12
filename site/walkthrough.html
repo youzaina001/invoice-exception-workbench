@@ -3,14 +3,15 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Invoice Triage — local PDF walkthrough</title>
+  <title>LedgerLens | Local invoice walkthrough</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <nav aria-label="Main"><a href="index.html">Invoice Triage</a><a href="walkthrough.html">Local walkthrough</a><a href="report.html">Comparison report</a><a href="project-status.html">Project status</a></nav>
+  <nav aria-label="Main"><a href="index.html">LedgerLens</a><a aria-current="page" href="walkthrough.html">Local walkthrough</a><a href="report.html">Comparison report</a><a href="project-status.html">Project status</a></nav>
 <main id="main">
-<h1>Local PDF walkthrough</h1>
+<h1>Local invoice walkthrough</h1>
+<p class="actions"><a href="#csv">Try the CSV example</a><a href="#pdf">Review a PDF</a><a href="#replay">Replay the report</a></p>
 <p>Use synthetic invoices only. The Operator reviews the original source and all five fields, explicitly confirms, and submits. This site's report and downloads need no account. Running the application or replay uses the source checkout and pinned Airflow core described in the repository README; the saved report and sample downloads can also be inspected directly from these static pages.</p>
 <h2 id="pdf">Missing amount → checked case → corrected source</h2>
 <ol><li>From the source checkout, use <code>make setup CORE=/path/to/airflow-dq-agent</code>. Start bundled PostgreSQL with <code>make db</code> and the localhost application with <code>make run</code>, in separate terminals as the README explains.</li>
@@ -28,9 +29,14 @@
   --output /tmp/invoice-report-new.json</pre>
 <p>Read <a href="report.html">the saved report</a> or download <a href="evidence/saved-report.json">the full synthetic JSON</a>. Raw extraction and actual confirmed outcomes are separate. Both arms use the same gate. Scripted correction follows a frozen policy; labels score outcomes afterward. Each arm/document has an isolated database and the installed core runs in-process. No user's workbench database is reset.</p>
 <p>These outputs are authored examples. Their original bytes remain unchanged. No independently held-out result or live billing proof is available. Actual billed cost and human review time are unavailable; replay is not fresh provider integration.</p>
-<h2 id="csv">Preserved CSV journey</h2>
-<p>Download <a href="samples/missing_amount.csv">missing_amount.csv</a> and <a href="samples/corrected_amount.csv">corrected_amount.csv</a>. Ingest the missing-amount CSV, run checks, ingest the correction for the same invoice, run checks again, then explicitly resolve the case.</p>
-<p>Original CSV bytes are not retained; uploads are parsed into rows. This differs from the local PDF evidence retained with drafts and submissions.</p>
+<h2 id="csv">Can a previous check close the case?</h2>
+<p>Use the same local setup as the <a href="#pdf">PDF walkthrough</a>. CSV uploads retain the parsed rows. The PDF workflow also keeps the original document.</p>
+<ol>
+<li>Ingest <a href="samples/missing_amount.csv">the CSV with no amount</a> and run checks. Invoice <strong>INV-001</strong> now has an open case.</li>
+<li>Ingest <a href="samples/corrected_amount.csv">the corrected CSV</a> and run checks. Version 2 passes. Leave the case open.</li>
+<li>Save a copy of the corrected file with <strong>123.46</strong> in place of <strong>123.45</strong>. Keep the invoice ID unchanged. Ingest the copy and open the case before running checks. The page identifies the previous check on version 2. You cannot resolve version 3 with that result.</li>
+<li>Choose <strong>Check the current submission</strong>, then run the checks. Once version 3 passes, select <strong>Resolve case</strong>. The case records which check authorized resolution.</li>
+</ol>
 <pre tabindex="0" aria-label="Missing amount CSV">invoice_id,supplier_id,invoice_date,currency,amount
 INV-001,SUP-42,2026-09-01,EUR,</pre>
 <pre tabindex="0" aria-label="Corrected amount CSV">invoice_id,supplier_id,invoice_date,currency,amount

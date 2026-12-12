@@ -12,6 +12,8 @@ Can a passing check on an old invoice close a case after the file changes? Ledge
 | 2. Submit [version 2](fixtures/corrected_amount.csv) | The amount is now 123.45 EUR. The previous verdict belongs to version 1. | Open |
 | 3. Check version 2 and select **Resolve** | The passing verdict matches both the current version and the staged row. | Resolved |
 
+**What if the invoice changes after it passes?** Pause before selecting **Resolve**. In a copy of the corrected CSV, change 123.45 to 123.46 and upload it as version 3. The case now shows the previous check on version 2. A direct attempt to resolve returns `stale-version`. Check version 3 and the case stays open until you explicitly resolve it. The [three submission test](tests/test_resolve_journey.py) verifies the refusal and the final run ID.
+
 Three runtime logins separate intake, checks and audit writes. A fourth login belongs to the database owner for setup and maintenance. [PostgreSQL permissions and isolation](docs/architecture.md#database-permissions) cover both local and invitation only use.
 
 For the PDF example, start with the [correction workflow](docs/pdf-review.md) or [saved comparison](docs/COMPARISON.md). The scores describe authored examples. They do not measure accuracy on unseen invoices. To view the static HTML after cloning, open `site/index.html` and `site/report.html` in a browser. Neither page needs an account or a backend.

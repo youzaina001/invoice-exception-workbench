@@ -139,12 +139,12 @@ def test_pdf_absent_amount_correction_and_explicit_resolution_in_browser(
             page.get_by_role("button", name="Run checks on current submission").click()
             expect(page.get_by_role("heading", name="Passed check")).to_be_visible()
             expect(
-                page.get_by_role("heading", name="Case PDF-BROWSER — open")
+                page.get_by_role("heading", name="Case PDF-BROWSER (open)")
             ).to_be_visible()
             expect(page.get_by_role("button", name="Resolve case")).to_be_visible()
             page.get_by_role("button", name="Resolve case").click()
             expect(
-                page.get_by_role("heading", name="Case PDF-BROWSER — resolved")
+                page.get_by_role("heading", name="Case PDF-BROWSER (resolved)")
             ).to_be_visible()
             expect(page.get_by_role("button", name="Resolve case")).to_be_hidden()
             capture = os.environ.get("PDF_BROWSER_EVIDENCE")

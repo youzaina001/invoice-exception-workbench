@@ -3,33 +3,29 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Invoice Triage — synthetic PDF review</title>
+  <title>LedgerLens | Invoice Triage</title>
   <link rel="stylesheet" href="style.css">
 </head>
 <body>
   <a class="skip" href="#main">Skip to content</a>
-  <nav aria-label="Main"><a href="index.html">Invoice Triage</a><a href="walkthrough.html">Local walkthrough</a><a href="report.html">Comparison report</a><a href="project-status.html">Project status</a></nav>
+  <nav aria-label="Main"><a aria-current="page" href="index.html">LedgerLens</a><a href="walkthrough.html">Local walkthrough</a><a href="report.html">Comparison report</a><a href="project-status.html">Project status</a></nav>
 <main id="main">
-<h1>Invoice Triage</h1>
-<p>Review a synthetic supplier PDF, confirm the fields, and run checks. A missing amount opens a case. A corrected PDF needs a fresh confirmation and check before the Operator can resolve that case.</p>
-<p class="status">Synthetic walkthrough and development report, 27 November 2026. Hosted application acceptance and a live-model comparison remain unverified.</p>
-<p><a href="walkthrough.html">Follow the local PDF walkthrough</a> · <a href="report.html">Read the raw-versus-confirmed report</a></p>
-<h2>Start with the evidence</h2>
-<ul><li><a href="samples/missing_amount.pdf">Missing-amount PDF</a> and <a href="samples/missing_amount.txt">its plain-text alternative</a>.</li>
-<li><a href="samples/corrected_amount.pdf">Corrected PDF</a> and <a href="samples/corrected_amount.txt">its plain-text alternative</a>.</li>
-<li><a href="report.html">Development report: 13 authored examples per arm</a>. The ten-document independent held-out layout and live results remain unavailable.</li></ul>
-<p>This site is static. Reading the report or downloading the examples needs no sign-in, Neon database or model credentials. It makes no backend, database, authentication or analytics calls. The <a href="walkthrough.html#csv">CSV journey</a> is still available.</p>
-<h2>What the checks establish</h2>
-<p>The same explicit confirmation gate applies to deterministic and saved model fields. Passing amount completeness does not prove invoice truth or approve payment. The report separates raw extraction, actual scripted workflow outcomes and unavailable human observations.</p>
-<h2>People and hosted scope</h2>
-<p>The <strong>Operator</strong> investigates an invoice and resolves its case. An invited <strong>Reviewer</strong> acts as the Operator in a private hosted <strong>Demo Workspace</strong>. The <strong>Maintainer</strong> owns that demonstration and can inspect every workspace. Each <strong>Demo Attempt</strong> is one walkthrough with its own submissions, cases, checks and audit evidence.</p>
-<p>The hosted CSV design resumes the current attempt when a Reviewer returns. Start fresh creates an empty attempt and leaves previous attempts read-only. A workspace keeps five attempts; a sixth removes the oldest. See <a href="walkthrough.html#hosted">the hosted scope and its verification limits</a>. Hosted PDF routes remain disabled.</p>
-<h2>Budget and historical assumptions</h2>
-<p>The optional hosted demonstration has a recurring €0 boundary: no payment method, paid upgrade or overage, keep-alive, custom domain, new storage/email service or invite UI. The Maintainer creates invitations in the provider dashboard; provider-owned invitation mail is separate from application behavior. The finite $5 eligible-credit extraction allowance does not expand the hosting budget.</p>
-<p><strong>Historical assumptions:</strong> the service selection dates from 3 October 2026. Provider quotas and idle/wake behavior have not been reverified here. Earlier figures are not current guarantees and must be checked before provisioning.</p>
-<h2>Publication and other projects</h2>
-<p>This walkthrough provides the saved report and synthetic downloads without an application account. Running the local application or replay uses a local checkout of the source repository and the pinned Airflow core. The separate Neon, Clerk and Render application remains unverified; static pages do not establish hosted application acceptance.</p>
-<p><a href="project-status.html#airflow">Airflow governance evidence/status</a> remains separate.</p>
+<h1>LedgerLens</h1>
+<p>When can an operator close an invoice exception? Follow a synthetic invoice through Invoice Triage. You can inspect the files and saved results here without running the application or signing in.</p>
+<h2>One cent can invalidate a check</h2>
+<p>Invoice <strong>INV-001</strong> arrives with a missing amount. The check fails and opens a case. A correction for <strong>123.45 EUR</strong> passes. Before you resolve it, the supplier sends another correction.</p>
+<p class="status"><strong>Version 3 · 123.46 EUR · Case open</strong><br>The last pass belongs to version 2. Check the new version, then choose <strong>Resolve case</strong>. A pass alone leaves the case open. Payment is a separate decision.</p>
+<p class="actions"><a href="walkthrough.html#csv">Try the CSV example</a><a href="https://youzaina.fr/#run-ledgerlens">See the decision on the portfolio</a></p>
+<h2>What changes with a PDF?</h2>
+<p>For <strong>PDF-VALID-001</strong>, compare the extracted fields with the original document. Confirm the fields before submitting. Replacing the document clears the confirmation.</p>
+<ul>
+<li><a href="samples/missing_amount.pdf">Original PDF</a> · <a href="samples/missing_amount.txt">Original text</a></li>
+<li><a href="samples/corrected_amount.pdf">Corrected PDF</a> · <a href="samples/corrected_amount.txt">Corrected text</a></li>
+</ul>
+<p class="actions"><a href="walkthrough.html#pdf">Follow the PDF correction</a><a href="report.html">Compare raw and confirmed results</a></p>
+<h2>What the evidence covers</h2>
+<p>The saved report from 27 November 2026 compares 13 authored examples per method. It records a scripted correction workflow. Accuracy on unseen invoices, human review time and a live model comparison remain unverified.</p>
+<p>Running the local application requires the source checkout and the pinned <a href="project-status.html#airflow">Airflow governance core</a>. See the <a href="walkthrough.html#hosted">invitation only CSV workflow</a> and <a href="project-status.html#publication">hosting limits</a> for the separate hosted design. Hosted acceptance remains unverified.</p>
 </main>
 </body>
 </html>

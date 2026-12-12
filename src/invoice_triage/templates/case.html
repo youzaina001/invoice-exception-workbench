@@ -1,20 +1,37 @@
 {% extends "base.html" %}
-{% block title %} — case {{ case.invoice_ref }}{% endblock %}
+{% block title %} | Case {{ case.invoice_ref }}{% endblock %}
 {% block body %}
-<nav><a href="/">Current Demo Attempt</a></nav>
+<nav><a href="/">{{ "Current Demo Attempt" if request.app.state.settings.hosted else "Back to submissions" }}</a></nav>
 {% if case.attempt_read_only %}<p>This Demo Attempt is read-only.</p>{% endif %}
-<h2>Case {{ case.invoice_ref }} — {{ case.status }}</h2>
-{% if case.resolution.allowed %}
-<form action="/cases/{{ case.case_id }}/resolve" method="post">
-<button type="submit">Resolve case</button>
-</form>
-{% endif %}
+<h2>Case {{ case.invoice_ref }} ({{ case.status }})</h2>
 {% if case.refusal %}
 <p class="error" role="alert">Resolve refused ({{ case.refusal.reason }}): {{ case.refusal.guidance }}</p>
 {% endif %}
-<p>Next action: {{ case.guidance }}</p>
+<section class="decision" aria-labelledby="decision">
+{% if case.status == "resolved" %}
+<h3 id="decision">Resolved for version {{ case.version }}</h3>
+<p>Resolution records the check on this version. Payment requires a separate decision.</p>
+{% elif case.resolution.allowed %}
+<h3 id="decision">Version {{ case.version }} is ready to resolve</h3>
+<p>The required check passed on this submission. Resolving the case does not approve payment.</p>
+<form action="/cases/{{ case.case_id }}/resolve" method="post">
+<button type="submit">Resolve case</button>
+</form>
+{% elif case.resolution.reason in ("stale-version", "snapshot-mismatch") %}
+<h3 id="decision">Check the updated invoice</h3>
+<p>{{ case.guidance }}</p>
+<a href="/#run-checks">Check the current submission</a>
+{% else %}
+<h3 id="decision">{{ "Read-only history" if case.attempt_read_only else "Resolution unavailable" }}</h3>
+<p>{{ case.guidance }}</p>
+{% endif %}
+</section>
+{% if case.resolution.reason in ("stale-version", "snapshot-mismatch", "current-missing") %}
+<h3>Previous check on version {{ case.version }}</h3>
+{% else %}
 <h3>{{ "Passed check" if case.verdict == "pass" else "Failed check" if case.verdict == "fail" else "Check error" }}</h3>
-<p>{{ case.check_id }} — latest verdict: {{ case.verdict }}</p>
+{% endif %}
+<p>Version {{ case.version }} · <strong>{{ case.verdict }}</strong> · <code>{{ case.check_id }}</code></p>
 <h3>Core check evidence</h3>
 <p>{{ case.core.message }} ({{ case.core.n_failed }}/{{ case.core.n_total }} failed)</p>
 <h3>Core failure samples</h3>

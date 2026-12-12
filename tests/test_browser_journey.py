@@ -85,6 +85,38 @@ def live_server(
         proc.wait(timeout=30)
 
 
+def test_stale_case_returns_to_the_current_check_on_a_phone(live_server: str) -> None:
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch()
+        try:
+            page = browser.new_page(viewport={"width": 320, "height": 568})
+            page.goto(live_server)
+            assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            upload = page.get_by_label("CSV file")
+            ingest = page.get_by_role("button", name="Ingest")
+            check = page.get_by_role("button", name="Run checks on current submission")
+            upload.set_input_files(FIXTURES / "missing_amount.csv")
+            ingest.click()
+            check.click()
+            page.get_by_role("link", name="Back to submissions").click()
+            upload.set_input_files(FIXTURES / "corrected_amount.csv")
+            ingest.click()
+            assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            page.get_by_role("link", name="INV-001").click()
+            expect(
+                page.get_by_role("heading", name="Previous check on version 1")
+            ).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth") <= 320
+            expect(page.get_by_role("button", name="Resolve case")).to_have_count(0)
+            page.get_by_role("link", name="Check the current submission").press("Enter")
+            expect(check).to_be_focused()
+            check.press("Enter")
+            expect(page.get_by_role("button", name="Resolve case")).to_be_visible()
+            assert page.evaluate("document.documentElement.scrollWidth") <= 320
+        finally:
+            browser.close()
+
+
 def test_operator_journey_in_browser(live_server: str) -> None:
     with sync_playwright() as pw:
         browser = pw.chromium.launch()
