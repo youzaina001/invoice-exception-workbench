@@ -10,6 +10,7 @@ import subprocess
 import sys
 from html.parser import HTMLParser
 from pathlib import Path
+from urllib.parse import unquote, urlsplit
 
 import pytest
 
@@ -153,6 +154,50 @@ def test_static_walkthrough_does_not_claim_source_repository_is_private() -> Non
         content = (ROOT / rel).read_text(encoding="utf-8")
         for phrase in forbidden:
             assert phrase not in content, f"{rel} still contains {phrase!r}"
+
+
+class _SitePage(HTMLParser):
+    def __init__(self, path: Path) -> None:
+        super().__init__()
+        self.ids: set[str] = set()
+        self.hrefs: list[str] = []
+        self.hosting_links: list[str] = []
+        self._anchor: str | None = None
+        self.feed(path.read_text(encoding="utf-8"))
+        self.close()
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        attributes = dict(attrs)
+        if element_id := attributes.get("id"):
+            self.ids.add(element_id)
+        if href := attributes.get("href"):
+            self.hrefs.append(href)
+        if tag == "a":
+            self._anchor = href
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "a":
+            self._anchor = None
+
+    def handle_data(self, data: str) -> None:
+        if self._anchor and "hosting boundary" in data.casefold():
+            self.hosting_links.append(self._anchor)
+
+
+def test_static_site_link_targets() -> None:
+    site = ROOT / "site"
+    pages = {path: _SitePage(path) for path in site.glob("*.html")}
+    assert pages[site / "walkthrough.html"].hosting_links
+    for path, page in pages.items():
+        for href in page.hosting_links:
+            assert href == "project-status.html#publication", path.name
+        for href in page.hrefs:
+            link = urlsplit(href)
+            if link.scheme or link.netloc or not link.fragment:
+                continue
+            target = site / unquote(link.path) if link.path else path
+            assert target in pages, f"{path.name}: missing page for {href}"
+            assert unquote(link.fragment) in pages[target].ids, f"{path.name}: {href}"
 
 
 def test_pyproject_dependencies_are_bounded_and_locked() -> None:
