@@ -1,20 +1,27 @@
-# Invoice Triage
+# LedgerLens · Invoice exception workbench
 
-An Operator workbench for investigating incomplete supplier invoices with the
-[Airflow governance core](https://github.com/youzaina001/airflow-dq-agent).
-Review a PDF or upload a CSV, run checks against PostgreSQL, inspect the exception
-case, submit a correction, and explicitly resolve it using fresh check evidence.
+Can a passing check on an old invoice close a case after the file changes? LedgerLens binds each verdict to a submission version and a hash of the staged row. Only a fresh pass for the current version lets an operator resolve the case. Payment authorization stays outside this workflow.
 
-[Static walkthrough](site/index.html) · [Development report](site/report.html) ·
-[Documentation](docs/README.md)
+[See the two versions](https://youzaina.fr/#run-ledgerlens) · [Inspect the resolution tests](tests/test_case_lifecycle.py) · [Read the architecture](docs/architecture.md)
 
-The static pages include synthetic PDF/text/CSV downloads and need no account
-or backend. Their authored extraction scores are examples, not model accuracy.
+## Follow one synthetic invoice
+
+| Step | Evidence for INV-001 | Case |
+| --- | --- | --- |
+| 1. Submit [version 1](fixtures/missing_amount.csv) | The EUR amount is empty. The completeness check fails. | Open |
+| 2. Submit [version 2](fixtures/corrected_amount.csv) | The amount is now 123.45 EUR. The previous verdict belongs to version 1. | Open |
+| 3. Check version 2 and select **Resolve** | The passing verdict matches both the current version and the staged row. | Resolved |
+
+**What if the invoice changes after it passes?** Pause before selecting **Resolve**. In a copy of the corrected CSV, change 123.45 to 123.46 and upload it as version 3. The case now shows the previous check on version 2. A direct attempt to resolve returns `stale-version`. Check version 3 and the case stays open until you explicitly resolve it. The [three submission test](tests/test_resolve_journey.py) verifies the refusal and the final run ID.
+
+Three runtime logins separate intake, checks and audit writes. A fourth login belongs to the database owner for setup and maintenance. [PostgreSQL permissions and isolation](docs/architecture.md#database-permissions) cover both local and invitation only use.
+
+For the PDF example, start with the [correction workflow](docs/pdf-review.md) or [saved comparison](docs/COMPARISON.md). The scores describe authored examples. They do not measure accuracy on unseen invoices. To view the static HTML after cloning, open `site/index.html` and `site/report.html` in a browser. Neither page needs an account or a backend.
 
 ## Quick start
 
 Use Python 3.12+, `uv`, Make, and a checkout of the
-[supported core revision](docs/local-development.md#tested-core-revision).
+[Airflow governance core at its supported revision](docs/local-development.md#tested-core-revision).
 Run these commands from the repository root:
 
 ```bash
@@ -50,12 +57,12 @@ must select the same core checkout. See [verification](docs/local-development.md
 - The default application is a localhost synthetic demo without sign-in.
 - PDF review retains original files and extraction history in the local database;
   hosted PDF intake is disabled. CSV uploads retain normalized fields.
-- Resolution requires passing checks for the current submission; it is not payment approval.
+- Resolution records a successful check of the current submission.
 - The ordinary application and offline replay make no live extraction-model calls.
 - Scanned PDFs are refused; OCR is unsupported. Held-out model accuracy and
   hosted application acceptance remain unverified.
 
-Distribution: `invoice-triage`; import package: `invoice_triage`.
+LedgerLens ships as `invoice-triage` and imports as `invoice_triage`.
 The repository name remains `invoice-exception-workbench`.
 
 ## Guides

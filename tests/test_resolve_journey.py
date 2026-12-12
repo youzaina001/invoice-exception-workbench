@@ -103,7 +103,7 @@ def test_case_page_tracks_current_resolution_state(
     assert case["resolution"] == {"allowed": True, "reason": "ok"}
     passing = client.get(url)
     assert "Passed check" in passing.text
-    assert "press Resolve case to close it" in passing.text
+    assert "Version 2 is ready to resolve" in passing.text
     assert f"source submission {first['submission_id']}, version 1" in passing.text
     assert f"checked submission {second['submission_id']}" in passing.text
     assert "Resolve case</button>" in passing.text
@@ -119,7 +119,7 @@ def test_case_page_tracks_current_resolution_state(
     _ingest(client, api_headers, "corrected_amount.csv")
     _run(client, api_headers)
     resolved = client.post(f"{url}/resolve")
-    assert "none, this case is resolved" in resolved.text
+    assert "Resolved for version 2" in resolved.text
     assert "Resolve case</button>" not in resolved.text
 
 
@@ -177,3 +177,34 @@ def test_case_page_shows_core_samples_and_complete_historical_rows(
         "12345",
     ):
         assert value in history
+
+
+def test_new_upload_supersedes_a_pass_until_checked_again(
+    client: TestClient, api_headers: dict[str, str]
+) -> None:
+    _ingest(client, api_headers, "missing_amount.csv")
+    url = f"/cases/{_run(client, api_headers)['case_id']}"
+    _ingest(client, api_headers, "corrected_amount.csv")
+    assert _run(client, api_headers)["status"] == "pass"
+
+    corrected = (FIXTURES / "corrected_amount.csv").read_bytes()
+    third = client.post(
+        "/ingest",
+        files={"file": ("revised.csv", corrected.replace(b"123.45", b"123.46"))},
+        headers=api_headers,
+    )
+    assert third.json()["version"] == 3
+    page = client.get(url)
+    assert "Previous check on version 2" in page.text
+    assert "Passed check" not in page.text
+    assert 'href="/#run-checks"' in page.text
+    assert "Resolve case</button>" not in page.text
+    refused = client.post(f"{url}/resolve", headers=api_headers).json()
+    assert (refused["resolved"], refused["reason"]) == (False, "stale-version")
+
+    latest = _run(client, api_headers)
+    assert (latest["status"], latest["case_status"]) == ("pass", "open")
+    assert "Version 3 is ready to resolve" in client.get(url).text
+    resolved = client.post(f"{url}/resolve", headers=api_headers).json()
+    assert resolved["resolved_run_id"] == latest["run_id"]
+    assert "Resolved for version 3" in client.get(url).text

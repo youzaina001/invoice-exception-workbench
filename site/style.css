@@ -16,3 +16,8 @@ caption { text-align: left; font-weight: bold; margin: .5rem 0; }
 .status { border-left: 4px solid #166534; padding: .5rem 1rem; background: #f0fdf4; }
 li { margin-bottom: .5rem; } details { margin: 1rem 0; } summary { cursor: pointer; }
 .skip { position: absolute; left: -10000px; } .skip:focus { left: 1rem; top: 0; background: white; }
+nav a, .actions a { display: inline-flex; min-height: 44px; align-items: center; }
+nav a[aria-current] { color: #1c1917; font-weight: 650; text-decoration-thickness: 2px; }
+.actions { display: flex; flex-wrap: wrap; gap: .25rem 1.5rem; font: 1rem/1.5 system-ui, sans-serif; }
+summary { min-height: 44px; padding-block: .6rem; }
+h2[id] { scroll-margin-block-start: 1rem; }

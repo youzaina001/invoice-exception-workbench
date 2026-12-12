@@ -5,16 +5,32 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Invoice Triage{% block title %}{% endblock %}</title>
 <style>
-body { font-family: sans-serif; max-width: 60rem; margin: 2rem auto; padding: 0 1rem; }
-table { border-collapse: collapse; margin: 1rem 0; width: 100%; max-width: 100%; }
-th, td { border: 1px solid #999; padding: 0.3rem 0.8rem; text-align: left; overflow-wrap: anywhere; }
+* { box-sizing: border-box; }
+body { color: #201830; background: #f6f7fa; font: 1rem/1.5 system-ui, sans-serif; max-width: 60rem; margin: 1.5rem auto; padding: 0 1rem; overflow-wrap: anywhere; }
+h1, h2, h3 { line-height: 1.2; margin: 1.25em 0 .5em; }
+h1 { margin-top: 0; }
+a { color: #4a2482; text-underline-offset: .2em; }
+a, button { display: inline-flex; align-items: center; min-height: 44px; }
+summary { padding: .65rem 0; cursor: pointer; }
+:focus-visible { outline: 3px solid #944305; outline-offset: 3px; }
+button, input, select { font: inherit; max-width: 100%; }
+button { padding: .6rem 1rem; background: #412064; color: white; border: 0; border-radius: .4rem; font-weight: 650; cursor: pointer; }
+button:hover { background: #2c1650; }
+input[type=file] { display: block; min-height: 44px; margin: .25rem 0 .75rem; }
+input::file-selector-button { padding: .55rem; min-height: 44px; }
+.intake, .pdf-review { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; }
+.intake section, .decision { background: white; border: 1px solid #d5cfdf; border-radius: .75rem; padding: 1rem; }
+.decision { border-left: .35rem solid #603795; }
+.intake h2, .decision h3 { margin-top: 0; }
+.decision p:last-child { margin-bottom: 0; }
+table { background: white; border-collapse: collapse; margin: 1rem 0; width: 100%; max-width: 100%; }
+th, td { border: 1px solid #ccc6d4; padding: .5rem; text-align: left; overflow-wrap: anywhere; }
 .error { color: #a00; }
-.unknown { color: #777; }
-.pdf-review { display: grid; grid-template-columns: 1fr 1fr; gap: 2rem; }
+.unknown { color: #575066; }
 .pdf-review section { min-width: 0; }
 .pdf-review pre, .pdf-review p { overflow-wrap: anywhere; white-space: pre-wrap; }
 .pdf-review input, .pdf-review select { display: block; max-width: 100%; margin-bottom: 0.5rem; }
-@media (max-width: 45rem) { .pdf-review { grid-template-columns: 1fr; } }
+@media (max-width: 45rem) { .intake, .pdf-review { grid-template-columns: minmax(0, 1fr); } }
 </style>
 {% if request.app.state.settings.hosted and request.app.state.settings.clerk_publishable_key and request.app.state.settings.clerk_issuer %}
 <script defer crossorigin="anonymous"
@@ -44,7 +60,10 @@ async function loadClerk() {
 {% endif %}
 </head>
 <body>
+<main>
+<strong>LedgerLens</strong>
 <h1>Invoice Triage</h1>
 {% block body %}{% endblock %}
+</main>
 </body>
 </html>
