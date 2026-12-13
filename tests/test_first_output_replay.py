@@ -11,17 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from test_model_runner import (
-    DEEP_5000_USAGE_BODY,
-    DEEP_RESULT_TEXT_BODY,
-    DEEP_USAGE_BODY,
-    DEEPLY_NESTED_BODY,
-    OVERFLOWING_USAGE_BODY,
-    OVERSIZED_MODEL_VERSION_BODY,
-    OVERSIZED_RESULT_BODY,
-    OVERSIZED_USAGE_BODY,
-    frozen_inputs,
-)
+from test_model_runner import UNSTORABLE_BODIES, frozen_inputs
 
 from invoice_triage.deterministic import extract_fields
 from invoice_triage.pdf_text import ADAPTER, PDFText, read_pdf
@@ -243,22 +233,24 @@ def _with_sealed_state(
 @pytest.mark.parametrize(
     "raw_payload,expected_model,body_is_none",
     [
-        (b"[]", None, True),
-        (
+        pytest.param(b"[]", None, True, id="non-dict-root"),
+        pytest.param(
             json.dumps(
                 {"candidates": [{"finishReason": "STOP", "content": None}]}
             ).encode(),
             None,
             False,
+            id="null-content",
         ),
-        (
+        pytest.param(
             json.dumps(
                 {"candidates": [{"finishReason": "STOP", "content": {"parts": [None]}}]}
             ).encode(),
             None,
             False,
+            id="null-part",
         ),
-        (
+        pytest.param(
             json.dumps(
                 {
                     "candidates": [
@@ -268,29 +260,18 @@ def _with_sealed_state(
             ).encode(),
             None,
             False,
+            id="list-part",
         ),
-        (DEEPLY_NESTED_BODY, None, True),
-        (DEEP_RESULT_TEXT_BODY, None, False),
-        (OVERFLOWING_USAGE_BODY, None, True),
-        (DEEP_USAGE_BODY, None, True),
-        (DEEP_5000_USAGE_BODY, None, True),
-        (OVERSIZED_MODEL_VERSION_BODY, None, True),
-        (OVERSIZED_USAGE_BODY, None, True),
-        (OVERSIZED_RESULT_BODY, "gemini-3.5-flash-lite", False),
-    ],
-    ids=[
-        "non-dict-root",
-        "null-content",
-        "null-part",
-        "list-part",
-        "deeply-nested",
-        "deep-result-text",
-        "overflowing-usage",
-        "deep-usage-33",
-        "deep-usage-5000",
-        "oversized-model-version",
-        "oversized-usage",
-        "oversized-result",
+        *(
+            pytest.param(body, expected_model, body_is_none, id=name)
+            for name, (
+                body,
+                _,
+                expected_model,
+                body_is_none,
+                _,
+            ) in UNSTORABLE_BODIES.items()
+        ),
     ],
 )
 def test_verify_archived_run_handles_malformed_raw_gemini_envelopes(
@@ -356,6 +337,178 @@ def test_verify_archived_run_handles_malformed_raw_gemini_envelopes(
     with pytest.raises(ValueError, match="first raw response"):
         model_runner.verify_archived_run(
             manifest_model, mutated_artifacts, mutated_arms
+        )
+
+
+def test_verify_archived_run_refuses_forged_metadata_on_non_scored_and_rawless_slots(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from invoice_triage import evaluation, extraction, model_runner
+
+    path, _, _ = _build_synthetic_archive(tmp_path, capsys)
+    manifest_model, artifacts, _ = evaluation.load_bundle(path)
+    arms = {
+        arm: extraction.load_json(artifacts[name])
+        for arm, name in manifest_model.arms.items()
+    }
+    assert manifest_model.run is not None
+
+    state = extraction.load_json(artifacts[manifest_model.run.state])
+    seal = extraction.load_json(artifacts[manifest_model.run.seal])
+
+    preflight_attempt = dict(state["attempts"]["evaluation-7"])
+    preflight_attempt["raw_sha256"] = extraction.digest(b"[]")
+    preflight_attempt["returned_model"] = None
+    preflight_attempt["usage"] = None
+    state_with_preflight = json.loads(extraction.canonical(state))
+    state_with_preflight["attempts"]["preflight-0"] = preflight_attempt
+    preflight_manifest = manifest_model.model_copy(
+        update={
+            "run": manifest_model.run.model_copy(
+                update={
+                    "raw_files": {
+                        **manifest_model.run.raw_files,
+                        "preflight-0": "preflight-0.raw.json",
+                    }
+                }
+            )
+        }
+    )
+    preflight_artifacts = {**artifacts, "preflight-0.raw.json": b"[]"}
+    assert (
+        model_runner.verify_archived_run(
+            preflight_manifest,
+            _with_sealed_state(
+                preflight_artifacts,
+                manifest_model.run.state,
+                manifest_model.run.seal,
+                state_with_preflight,
+                seal,
+            ),
+            arms,
+        )["attempts"]["preflight-0"]["returned_model"]
+        is None
+    )
+
+    for field, forged_value in (
+        ("returned_model", "forged"),
+        ("usage", {"promptTokenCount": 1}),
+    ):
+        forged_state = json.loads(extraction.canonical(state_with_preflight))
+        forged_state["attempts"]["preflight-0"][field] = forged_value
+        with pytest.raises(
+            ValueError,
+            match="returned version/usage differs from first raw response",
+        ):
+            model_runner.verify_archived_run(
+                preflight_manifest,
+                _with_sealed_state(
+                    preflight_artifacts,
+                    manifest_model.run.state,
+                    manifest_model.run.seal,
+                    forged_state,
+                    seal,
+                ),
+                arms,
+            )
+
+    valid_preflight_raw = artifacts[manifest_model.run.raw_files["evaluation-0"]]
+    valid_preflight_state = json.loads(extraction.canonical(state_with_preflight))
+    valid_preflight_state["attempts"]["preflight-0"]["status"] = "complete"
+    valid_preflight_state["attempts"]["preflight-0"]["raw_sha256"] = extraction.digest(
+        valid_preflight_raw
+    )
+    valid_preflight_state["attempts"]["preflight-0"]["returned_model"] = (
+        "controlled-only"
+    )
+    valid_preflight_artifacts = {
+        **artifacts,
+        "preflight-0.raw.json": valid_preflight_raw,
+    }
+    assert (
+        model_runner.verify_archived_run(
+            preflight_manifest,
+            _with_sealed_state(
+                valid_preflight_artifacts,
+                manifest_model.run.state,
+                manifest_model.run.seal,
+                valid_preflight_state,
+                seal,
+            ),
+            arms,
+        )["attempts"]["preflight-0"]["returned_model"]
+        == "controlled-only"
+    )
+    valid_preflight_state["attempts"]["preflight-0"]["returned_model"] = "tampered"
+    with pytest.raises(
+        ValueError,
+        match="returned version/usage differs from first raw response",
+    ):
+        model_runner.verify_archived_run(
+            preflight_manifest,
+            _with_sealed_state(
+                valid_preflight_artifacts,
+                manifest_model.run.state,
+                manifest_model.run.seal,
+                valid_preflight_state,
+                seal,
+            ),
+            arms,
+        )
+
+    for slot_id in ("evaluation-8", "evaluation-9"):
+        for field, forged_value in (
+            ("returned_model", "forged"),
+            ("usage", {"promptTokenCount": 1}),
+        ):
+            forged_state = json.loads(extraction.canonical(state))
+            forged_state["attempts"][slot_id][field] = forged_value
+            with pytest.raises(
+                ValueError,
+                match="returned version/usage differs from first raw response",
+            ):
+                model_runner.verify_archived_run(
+                    manifest_model,
+                    _with_sealed_state(
+                        artifacts,
+                        manifest_model.run.state,
+                        manifest_model.run.seal,
+                        forged_state,
+                        seal,
+                    ),
+                    arms,
+                )
+
+    reserved_raw_state = json.loads(extraction.canonical(state))
+    reserved_raw_state["attempts"]["evaluation-9"]["raw_sha256"] = extraction.digest(
+        b"[]"
+    )
+    reserved_manifest = manifest_model.model_copy(
+        update={
+            "run": manifest_model.run.model_copy(
+                update={
+                    "raw_files": {
+                        **manifest_model.run.raw_files,
+                        "evaluation-9": "evaluation-9.raw.json",
+                    }
+                }
+            )
+        }
+    )
+    reserved_artifacts = {**artifacts, "evaluation-9.raw.json": b"[]"}
+    with pytest.raises(
+        ValueError, match="reserved send cannot carry a first raw response"
+    ):
+        model_runner.verify_archived_run(
+            reserved_manifest,
+            _with_sealed_state(
+                reserved_artifacts,
+                manifest_model.run.state,
+                manifest_model.run.seal,
+                reserved_raw_state,
+                seal,
+            ),
+            arms,
         )
 
 

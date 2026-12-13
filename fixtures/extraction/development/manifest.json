@@ -139,7 +139,7 @@
     "reserved_status": "not-established"
   },
   "source_base": "c35cc65210ad8e1e963edefc3cd14170a6b23ce4",
-  "scorer_sha256": "46f5e4b659d95a0248502fa54afffcbf1df33fc91deb9339d3e4200a24588d13",
+  "scorer_sha256": "0679e4c288e1ee039c88dc272259c4b411cdc216b8a3d08267b25095db7191ba",
   "adapter": {
     "pypdf": "6.21.1",
     "strict": true,

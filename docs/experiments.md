@@ -125,6 +125,13 @@ The first response bytes are saved before envelope/result validation. Saved
 provenance includes source/text/request/prompt/schema/code identities, requested
 and returned model where available, timestamps, usage and failure type. Unknown
 actual cost stays unavailable; the reserved worst-case charge is not a bill.
+Prepared allowance state (at most 2 MiB), stored metadata (`modelVersion` and
+`usageMetadata`, at most 64 KiB canonical JSON, container depth 32, and finite
+numbers), and stored validated results (at most 256 KiB) are bounded so `state.json`
+stays below the 8 MiB artifact ceiling. Responses that fail decoding or exceed
+those bounds record as `invalid_envelope` failures retaining `raw_sha256` and
+`error_type`, while omitting `returned_model` and `usage` whenever envelope
+metadata cannot be parsed or stored.
 `replay` verifies the sealed state and first-response hashes without constructing
 a provider client. An interrupted unfinished send remains reserved and refuses
 replay/resend pending evidence inspection. These local proofs establish neither

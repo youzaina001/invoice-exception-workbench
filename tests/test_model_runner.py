@@ -349,18 +349,26 @@ OVERSIZED_RESULT_BODY = _gemini_envelope(
     modelVersion="gemini-3.5-flash-lite",
 )
 
-UNSTORABLE_BODIES: dict[str, tuple[bytes, str, str | None]] = {
-    "deeply-nested": (DEEPLY_NESTED_BODY, "RecursionError", None),
-    "deep-result-text": (DEEP_RESULT_TEXT_BODY, "RecursionError", None),
-    "overflowing-usage": (OVERFLOWING_USAGE_BODY, "ValueError", None),
-    "deep-usage-33": (DEEP_USAGE_BODY, "ValueError", None),
-    "deep-usage-5000": (DEEP_5000_USAGE_BODY, "ValueError", None),
-    "oversized-model-version": (OVERSIZED_MODEL_VERSION_BODY, "ValueError", None),
-    "oversized-usage": (OVERSIZED_USAGE_BODY, "ValueError", None),
+UNSTORABLE_BODIES: dict[str, tuple[bytes, str, str | None, bool, bool]] = {
+    "deeply-nested": (DEEPLY_NESTED_BODY, "RecursionError", None, True, False),
+    "deep-result-text": (DEEP_RESULT_TEXT_BODY, "RecursionError", None, False, False),
+    "overflowing-usage": (OVERFLOWING_USAGE_BODY, "ValueError", None, True, True),
+    "deep-usage-33": (DEEP_USAGE_BODY, "ValueError", None, True, True),
+    "deep-usage-5000": (DEEP_5000_USAGE_BODY, "ValueError", None, True, True),
+    "oversized-model-version": (
+        OVERSIZED_MODEL_VERSION_BODY,
+        "ValueError",
+        None,
+        True,
+        True,
+    ),
+    "oversized-usage": (OVERSIZED_USAGE_BODY, "ValueError", None, True, True),
     "oversized-result": (
         OVERSIZED_RESULT_BODY,
         "ValueError",
         "gemini-3.5-flash-lite",
+        False,
+        True,
     ),
 }
 
@@ -439,7 +447,7 @@ def test_first_failure_consumes_slot_without_retry(
     assert attempt["status"] == ("reserved" if fault == "lost-response" else "failure")
     assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 2
     if fault in UNSTORABLE_BODIES:
-        body, error_type, expected_model = UNSTORABLE_BODIES[fault]
+        body, error_type, expected_model, body_is_none, _ = UNSTORABLE_BODIES[fault]
         # A billed body the runner cannot decode or store is still recorded cleanly.
         assert (common / HOME_NAME / "evaluation-0.raw.json").read_bytes() == body
         assert attempt["result"]["code"] == "invalid_envelope"
@@ -448,7 +456,7 @@ def test_first_failure_consumes_slot_without_retry(
         if expected_model is None:
             assert attempt.get("returned_model") is None
             assert attempt.get("usage") is None
-            if fault != "deep-result-text":
+            if body_is_none:
                 assert "returned_model" not in attempt
                 assert "usage" not in attempt
         else:
@@ -458,10 +466,9 @@ def test_first_failure_consumes_slot_without_retry(
 
 
 @pytest.mark.parametrize(
-    "case,raw,expect_usage",
+    "raw,expect_usage",
     [
         (
-            "depth-32-boundary",
             _envelope_with_raw_json(
                 json.dumps(_valid_result()),
                 '"modelVersion":"gemini-3.5-flash-lite",'
@@ -470,7 +477,6 @@ def test_first_failure_consumes_slot_without_retry(
             True,
         ),
         (
-            "unstored-deep-and-overflowing",
             _envelope_with_raw_json(
                 json.dumps(_valid_result()),
                 '"modelVersion":"gemini-3.5-flash-lite",'
@@ -488,7 +494,6 @@ def test_first_failure_consumes_slot_without_retry(
 def test_storable_depth_boundary_and_unstored_fields_succeed(
     experiment: tuple[Path, dict[str, Path]],
     capsys: pytest.CaptureFixture[str],
-    case: str,
     raw: bytes,
     expect_usage: bool,
 ) -> None:
@@ -497,7 +502,7 @@ def test_storable_depth_boundary_and_unstored_fields_succeed(
     common, pdfs = experiment
     args = ["send", "--slot", "evaluation-0", "--pdf", str(pdfs["evaluation-0"])]
     transport = httpx.MockTransport(lambda request: httpx.Response(200, content=raw))
-    assert main(args, common_dir=common, transport=transport) == 0, case
+    assert main(args, common_dir=common, transport=transport) == 0
     sent = json.loads(capsys.readouterr().out)
     assert sent["status"] == "complete"
     assert sent["returned_model"] == "gemini-3.5-flash-lite"
@@ -508,6 +513,277 @@ def test_storable_depth_boundary_and_unstored_fields_succeed(
     assert main(["audit"], common_dir=common) == 0
     capsys.readouterr()
     assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 0
+
+
+def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries() -> None:
+    from google import genai
+    from google.genai import types
+    from google.oauth2.credentials import Credentials
+
+    from invoice_triage.extraction import (
+        Failure,
+        Success,
+        canonical,
+        load_json,
+        validate_result,
+    )
+    from invoice_triage.model_runner import (
+        MAX_STORED_METADATA_BYTES,
+        MAX_STORED_METADATA_DEPTH,
+        MAX_STORED_RESULT_BYTES,
+        MODEL,
+        _decode_raw_envelope,
+        _require_storable_metadata,
+    )
+
+    assert MAX_STORED_METADATA_DEPTH == 32
+
+    cfg = types.GenerateContentConfig(
+        system_instruction="Extract invoice fields.",
+        candidate_count=1,
+        thinking_config=types.ThinkingConfig(
+            thinking_level=types.ThinkingLevel.MINIMAL
+        ),
+        max_output_tokens=1024,
+        response_mime_type="application/json",
+        response_json_schema=RESULT.json_schema(),
+        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
+        automatic_continuation=False,
+    )
+    for name, (
+        body,
+        error_type,
+        expected_model,
+        body_is_none,
+        sdk_accepts,
+    ) in UNSTORABLE_BODIES.items():
+
+        def respond(request: httpx.Request, payload: bytes = body) -> httpx.Response:
+            return httpx.Response(200, content=payload)
+
+        with httpx.Client(
+            transport=httpx.MockTransport(respond), trust_env=False
+        ) as http_client:
+            options = types.HttpOptions(
+                base_url="https://aiplatform.googleapis.com",
+                api_version="v1",
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+                httpx_client=http_client,
+            )
+            with genai.Client(
+                vertexai=True,
+                project="synthetic-test-project",
+                location="global",
+                http_options=options,
+                credentials=Credentials(token="controlled-transport-only"),  # type: ignore[no-untyped-call]
+            ) as client:
+                if sdk_accepts:
+                    client.models.generate_content(
+                        model=MODEL, contents="hello", config=cfg
+                    )
+                else:
+                    with pytest.raises(RecursionError):
+                        client.models.generate_content(
+                            model=MODEL, contents="hello", config=cfg
+                        )
+
+        decoded, body_dict, decode_err = _decode_raw_envelope(body, [])
+        assert isinstance(decoded, Failure), name
+        assert decoded.code == "invalid_envelope", name
+        assert decode_err == error_type, name
+        assert (body_dict is None) is body_is_none, name
+        if expected_model is not None:
+            assert body_dict is not None
+            assert body_dict.get("modelVersion") == expected_model
+
+    with pytest.raises(ValueError, match="JSON compliant"):
+        _require_storable_metadata(load_json(OVERFLOWING_USAGE_BODY))
+    with pytest.raises(ValueError, match="nests too deeply"):
+        _require_storable_metadata(load_json(DEEP_USAGE_BODY))
+    with pytest.raises(ValueError, match="nests too deeply"):
+        _require_storable_metadata(load_json(DEEP_5000_USAGE_BODY))
+    with pytest.raises(ValueError, match="metadata exceeds stored byte limit"):
+        _require_storable_metadata(load_json(OVERSIZED_MODEL_VERSION_BODY))
+    with pytest.raises(ValueError, match="metadata exceeds stored byte limit"):
+        _require_storable_metadata(load_json(OVERSIZED_USAGE_BODY))
+
+    empty_meta = canonical({"returned_model": "", "usage": None})
+    mv_exact = "a" * (MAX_STORED_METADATA_BYTES - len(empty_meta))
+    assert (
+        len(canonical({"returned_model": mv_exact, "usage": None}))
+        == MAX_STORED_METADATA_BYTES
+    )
+    ok_meta, ok_meta_body, ok_meta_err = _decode_raw_envelope(
+        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact), []
+    )
+    assert isinstance(ok_meta, Success)
+    assert ok_meta_body is not None and ok_meta_err is None
+
+    fail_meta, fail_meta_body, fail_meta_err = _decode_raw_envelope(
+        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact + "a"), []
+    )
+    assert isinstance(fail_meta, Failure)
+    assert fail_meta_body is None and fail_meta_err == "ValueError"
+
+    base_res = canonical(
+        validate_result(_valid_result(invoice_id="a"), []).model_dump(mode="json")
+    )
+    id_exact = "a" * (1 + MAX_STORED_RESULT_BYTES - len(base_res))
+    assert (
+        len(
+            canonical(
+                validate_result(_valid_result(invoice_id=id_exact), []).model_dump(
+                    mode="json"
+                )
+            )
+        )
+        == MAX_STORED_RESULT_BYTES
+    )
+    ok_res, ok_res_body, ok_res_err = _decode_raw_envelope(
+        _gemini_envelope(
+            json.dumps(_valid_result(invoice_id=id_exact)),
+            modelVersion="gemini-3.5-flash-lite",
+        ),
+        [],
+    )
+    assert isinstance(ok_res, Success)
+    assert ok_res_body is not None and ok_res_err is None
+
+    fail_res, fail_res_body, fail_res_err = _decode_raw_envelope(
+        _gemini_envelope(
+            json.dumps(_valid_result(invoice_id=id_exact + "a")),
+            modelVersion="gemini-3.5-flash-lite",
+        ),
+        [],
+    )
+    assert isinstance(fail_res, Failure)
+    assert (
+        fail_res_body is not None
+        and fail_res_body.get("modelVersion") == "gemini-3.5-flash-lite"
+    )
+    assert fail_res_err == "ValueError"
+
+
+def test_prepare_refuses_oversized_allowance_and_fifteen_max_slots_stay_under_8_mib(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from invoice_triage.extraction import canonical, read_artifact
+    from invoice_triage.model_runner import (
+        HOME_NAME,
+        MAX_PREPARED_STATE_BYTES,
+        MAX_STORED_METADATA_BYTES,
+        MAX_STORED_RESULT_BYTES,
+        main,
+    )
+
+    url_dir = tmp_path / "url-over"
+    url_dir.mkdir()
+    plan_url, receipt_url, _ = frozen_inputs(url_dir)
+    plan_url_data = json.loads(plan_url.read_text())
+    plan_url_data["slots"][0]["token_count_evidence"]["url"] = (
+        "https://cloud.google.com/" + "a" * 2_040
+    )
+    plan_url.write_text(json.dumps(plan_url_data))
+    common_url = tmp_path / "shared-url"
+    common_url.mkdir()
+    assert (
+        main(
+            ["prepare", "--plan", str(plan_url), "--receipt", str(receipt_url)],
+            common_dir=common_url,
+        )
+        == 2
+    )
+    assert not (common_url / HOME_NAME).exists()
+    assert not (common_url / (HOME_NAME + ".seal.json")).exists()
+    assert (common_url / (HOME_NAME + ".last-refusal.json")).is_file()
+    capsys.readouterr()
+
+    state_dir = tmp_path / "state-over"
+    state_dir.mkdir()
+    plan_over, receipt_over, _ = frozen_inputs(state_dir)
+    plan_over_data = json.loads(plan_over.read_text())
+    receipt_over_data = json.loads(receipt_over.read_text())
+    heavy_stmt = "\U0001f600" * 8_000
+    for slot_data in plan_over_data["slots"]:
+        slot_data["token_count_evidence"]["statement"] = heavy_stmt
+    base_ev = dict(receipt_over_data["evidence"][0], statement=heavy_stmt)
+    receipt_over_data["evidence"] = [dict(base_ev) for _ in range(10)]
+    plan_over.write_text(json.dumps(plan_over_data))
+    receipt_over.write_text(json.dumps(receipt_over_data))
+    common_state = tmp_path / "shared-state"
+    common_state.mkdir()
+    assert (
+        main(
+            ["prepare", "--plan", str(plan_over), "--receipt", str(receipt_over)],
+            common_dir=common_state,
+        )
+        == 2
+    )
+    assert not (common_state / HOME_NAME).exists()
+    assert not (common_state / (HOME_NAME + ".seal.json")).exists()
+    refusal = json.loads(
+        (common_state / (HOME_NAME + ".last-refusal.json")).read_text()
+    )
+    assert "exceeds stored byte limit" in refusal["reason"]
+    capsys.readouterr()
+
+    full_dir = tmp_path / "max-15"
+    full_dir.mkdir()
+    plan_max, receipt_max, pdfs = frozen_inputs(full_dir)
+    plan_max_data = json.loads(plan_max.read_text())
+    receipt_max_data = json.loads(receipt_max.read_text())
+    slot_stmt = "\U0001f600" * 5_000
+    for slot_data in plan_max_data["slots"]:
+        slot_data["token_count_evidence"]["statement"] = slot_stmt
+    base_ev = dict(receipt_max_data["evidence"][0], statement=heavy_stmt)
+    receipt_max_data["evidence"] = [dict(base_ev) for _ in range(10)]
+    plan_max.write_text(json.dumps(plan_max_data))
+    receipt_max.write_text(json.dumps(receipt_max_data))
+    common_max = tmp_path / "shared-max"
+    common_max.mkdir()
+    assert (
+        main(
+            ["prepare", "--plan", str(plan_max), "--receipt", str(receipt_max)],
+            common_dir=common_max,
+        )
+        == 0
+    )
+    capsys.readouterr()
+    init_size = (common_max / HOME_NAME / "state.json").stat().st_size
+    assert init_size <= MAX_PREPARED_STATE_BYTES
+
+    empty_meta = canonical({"returned_model": "", "usage": None})
+    mv_exact = "a" * (MAX_STORED_METADATA_BYTES - len(empty_meta))
+    base_res = canonical(_valid_result(invoice_id="a"))
+    id_exact = "a" * (1 + MAX_STORED_RESULT_BYTES - len(base_res))
+    max_body = _gemini_envelope(
+        json.dumps(_valid_result(invoice_id=id_exact)),
+        modelVersion=mv_exact,
+    )
+    transport = httpx.MockTransport(
+        lambda request: httpx.Response(200, content=max_body)
+    )
+    for slot_data in plan_max_data["slots"]:
+        slot_id = slot_data["id"]
+        assert (
+            main(
+                ["send", "--slot", slot_id, "--pdf", str(pdfs[slot_id])],
+                common_dir=common_max,
+                transport=transport,
+            )
+            == 0
+        )
+        capsys.readouterr()
+
+    state_file = common_max / HOME_NAME / "state.json"
+    assert state_file.stat().st_size < 8 * 1024 * 1024
+    assert (
+        read_artifact(common_max / HOME_NAME, "state.json") == state_file.read_bytes()
+    )
+    assert main(["audit"], common_dir=common_max) == 0
+    audit = json.loads(capsys.readouterr().out)
+    assert audit["started"] == 15
 
 
 @pytest.mark.parametrize(
