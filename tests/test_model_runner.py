@@ -9,7 +9,7 @@ import sys
 import tomllib
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
-from typing import Any
+from typing import Any, NamedTuple
 
 import httpx
 import pytest
@@ -349,26 +349,71 @@ OVERSIZED_RESULT_BODY = _gemini_envelope(
     modelVersion="gemini-3.5-flash-lite",
 )
 
-UNSTORABLE_BODIES: dict[str, tuple[bytes, str, str | None, bool, bool]] = {
-    "deeply-nested": (DEEPLY_NESTED_BODY, "RecursionError", None, True, False),
-    "deep-result-text": (DEEP_RESULT_TEXT_BODY, "RecursionError", None, False, False),
-    "overflowing-usage": (OVERFLOWING_USAGE_BODY, "ValueError", None, True, True),
-    "deep-usage-33": (DEEP_USAGE_BODY, "ValueError", None, True, True),
-    "deep-usage-5000": (DEEP_5000_USAGE_BODY, "ValueError", None, True, True),
-    "oversized-model-version": (
-        OVERSIZED_MODEL_VERSION_BODY,
-        "ValueError",
-        None,
-        True,
-        True,
+
+class _UnstorableBody(NamedTuple):
+    raw: bytes
+    error_type: str
+    expected_model: str | None
+    body_is_none: bool
+    sdk_accepts: bool
+
+
+UNSTORABLE_BODIES: dict[str, _UnstorableBody] = {
+    "deeply-nested": _UnstorableBody(
+        raw=DEEPLY_NESTED_BODY,
+        error_type="RecursionError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=False,
     ),
-    "oversized-usage": (OVERSIZED_USAGE_BODY, "ValueError", None, True, True),
-    "oversized-result": (
-        OVERSIZED_RESULT_BODY,
-        "ValueError",
-        "gemini-3.5-flash-lite",
-        False,
-        True,
+    "deep-result-text": _UnstorableBody(
+        raw=DEEP_RESULT_TEXT_BODY,
+        error_type="RecursionError",
+        expected_model=None,
+        body_is_none=False,
+        sdk_accepts=False,
+    ),
+    "overflowing-usage": _UnstorableBody(
+        raw=OVERFLOWING_USAGE_BODY,
+        error_type="ValueError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=True,
+    ),
+    "deep-usage-33": _UnstorableBody(
+        raw=DEEP_USAGE_BODY,
+        error_type="ValueError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=True,
+    ),
+    "deep-usage-5000": _UnstorableBody(
+        raw=DEEP_5000_USAGE_BODY,
+        error_type="ValueError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=True,
+    ),
+    "oversized-model-version": _UnstorableBody(
+        raw=OVERSIZED_MODEL_VERSION_BODY,
+        error_type="ValueError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=True,
+    ),
+    "oversized-usage": _UnstorableBody(
+        raw=OVERSIZED_USAGE_BODY,
+        error_type="ValueError",
+        expected_model=None,
+        body_is_none=True,
+        sdk_accepts=True,
+    ),
+    "oversized-result": _UnstorableBody(
+        raw=OVERSIZED_RESULT_BODY,
+        error_type="ValueError",
+        expected_model="gemini-3.5-flash-lite",
+        body_is_none=False,
+        sdk_accepts=True,
     ),
 }
 
@@ -408,7 +453,7 @@ def test_first_failure_consumes_slot_without_retry(
         if fault == "invalid-json":
             return httpx.Response(200, content=b"not JSON")
         if fault in UNSTORABLE_BODIES:
-            return httpx.Response(200, content=UNSTORABLE_BODIES[fault][0])
+            return httpx.Response(200, content=UNSTORABLE_BODIES[fault].raw)
         part = (
             {"functionCall": {"name": "must_never_execute", "args": {}}}
             if fault == "tool-part"
@@ -447,20 +492,20 @@ def test_first_failure_consumes_slot_without_retry(
     assert attempt["status"] == ("reserved" if fault == "lost-response" else "failure")
     assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 2
     if fault in UNSTORABLE_BODIES:
-        body, error_type, expected_model, body_is_none, _ = UNSTORABLE_BODIES[fault]
+        case = UNSTORABLE_BODIES[fault]
         # A billed body the runner cannot decode or store is still recorded cleanly.
-        assert (common / HOME_NAME / "evaluation-0.raw.json").read_bytes() == body
+        assert (common / HOME_NAME / "evaluation-0.raw.json").read_bytes() == case.raw
         assert attempt["result"]["code"] == "invalid_envelope"
-        assert attempt["raw_sha256"] == hashlib.sha256(body).hexdigest()
-        assert attempt["error_type"] == error_type
-        if expected_model is None:
+        assert attempt["raw_sha256"] == hashlib.sha256(case.raw).hexdigest()
+        assert attempt["error_type"] == case.error_type
+        if case.expected_model is None:
             assert attempt.get("returned_model") is None
             assert attempt.get("usage") is None
-            if body_is_none:
+            if case.body_is_none:
                 assert "returned_model" not in attempt
                 assert "usage" not in attempt
         else:
-            assert attempt["returned_model"] == expected_model
+            assert attempt["returned_model"] == case.expected_model
             assert attempt.get("usage") is None
         assert (common / HOME_NAME / "state.json").stat().st_size < 65_536
 
@@ -515,98 +560,12 @@ def test_storable_depth_boundary_and_unstored_fields_succeed(
     assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 0
 
 
-def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries() -> None:
-    from google import genai
-    from google.genai import types
-    from google.oauth2.credentials import Credentials
-
-    from invoice_triage.extraction import (
-        Failure,
-        Success,
-        canonical,
-        load_json,
-        validate_result,
-    )
+def _exact_boundary_values() -> tuple[str, str]:
+    from invoice_triage.extraction import canonical, validate_result
     from invoice_triage.model_runner import (
         MAX_STORED_METADATA_BYTES,
-        MAX_STORED_METADATA_DEPTH,
         MAX_STORED_RESULT_BYTES,
-        MODEL,
-        _decode_raw_envelope,
-        _require_storable_metadata,
     )
-
-    assert MAX_STORED_METADATA_DEPTH == 32
-
-    cfg = types.GenerateContentConfig(
-        system_instruction="Extract invoice fields.",
-        candidate_count=1,
-        thinking_config=types.ThinkingConfig(
-            thinking_level=types.ThinkingLevel.MINIMAL
-        ),
-        max_output_tokens=1024,
-        response_mime_type="application/json",
-        response_json_schema=RESULT.json_schema(),
-        automatic_function_calling=types.AutomaticFunctionCallingConfig(disable=True),
-        automatic_continuation=False,
-    )
-    for name, (
-        body,
-        error_type,
-        expected_model,
-        body_is_none,
-        sdk_accepts,
-    ) in UNSTORABLE_BODIES.items():
-
-        def respond(request: httpx.Request, payload: bytes = body) -> httpx.Response:
-            return httpx.Response(200, content=payload)
-
-        with httpx.Client(
-            transport=httpx.MockTransport(respond), trust_env=False
-        ) as http_client:
-            options = types.HttpOptions(
-                base_url="https://aiplatform.googleapis.com",
-                api_version="v1",
-                timeout=60_000,
-                retry_options=types.HttpRetryOptions(attempts=1),
-                httpx_client=http_client,
-            )
-            with genai.Client(
-                vertexai=True,
-                project="synthetic-test-project",
-                location="global",
-                http_options=options,
-                credentials=Credentials(token="controlled-transport-only"),  # type: ignore[no-untyped-call]
-            ) as client:
-                if sdk_accepts:
-                    client.models.generate_content(
-                        model=MODEL, contents="hello", config=cfg
-                    )
-                else:
-                    with pytest.raises(RecursionError):
-                        client.models.generate_content(
-                            model=MODEL, contents="hello", config=cfg
-                        )
-
-        decoded, body_dict, decode_err = _decode_raw_envelope(body, [])
-        assert isinstance(decoded, Failure), name
-        assert decoded.code == "invalid_envelope", name
-        assert decode_err == error_type, name
-        assert (body_dict is None) is body_is_none, name
-        if expected_model is not None:
-            assert body_dict is not None
-            assert body_dict.get("modelVersion") == expected_model
-
-    with pytest.raises(ValueError, match="JSON compliant"):
-        _require_storable_metadata(load_json(OVERFLOWING_USAGE_BODY))
-    with pytest.raises(ValueError, match="nests too deeply"):
-        _require_storable_metadata(load_json(DEEP_USAGE_BODY))
-    with pytest.raises(ValueError, match="nests too deeply"):
-        _require_storable_metadata(load_json(DEEP_5000_USAGE_BODY))
-    with pytest.raises(ValueError, match="metadata exceeds stored byte limit"):
-        _require_storable_metadata(load_json(OVERSIZED_MODEL_VERSION_BODY))
-    with pytest.raises(ValueError, match="metadata exceeds stored byte limit"):
-        _require_storable_metadata(load_json(OVERSIZED_USAGE_BODY))
 
     empty_meta = canonical({"returned_model": "", "usage": None})
     mv_exact = "a" * (MAX_STORED_METADATA_BYTES - len(empty_meta))
@@ -614,18 +573,6 @@ def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries() -> None:
         len(canonical({"returned_model": mv_exact, "usage": None}))
         == MAX_STORED_METADATA_BYTES
     )
-    ok_meta, ok_meta_body, ok_meta_err = _decode_raw_envelope(
-        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact), []
-    )
-    assert isinstance(ok_meta, Success)
-    assert ok_meta_body is not None and ok_meta_err is None
-
-    fail_meta, fail_meta_body, fail_meta_err = _decode_raw_envelope(
-        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact + "a"), []
-    )
-    assert isinstance(fail_meta, Failure)
-    assert fail_meta_body is None and fail_meta_err == "ValueError"
-
     base_res = canonical(
         validate_result(_valid_result(invoice_id="a"), []).model_dump(mode="json")
     )
@@ -640,6 +587,117 @@ def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries() -> None:
         )
         == MAX_STORED_RESULT_BYTES
     )
+    return mv_exact, id_exact
+
+
+def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries(
+    tmp_path: Path,
+) -> None:
+    from google import genai
+    from google.genai import types
+    from google.oauth2.credentials import Credentials
+
+    from invoice_triage.extraction import Failure, Success, load_json
+    from invoice_triage.model_runner import (
+        MAX_STORED_METADATA_DEPTH,
+        MODEL,
+        Eligibility,
+        Plan,
+        _decode_raw_envelope,
+        _require_storable_metadata,
+        request_payload,
+    )
+    from invoice_triage.pdf_text import PDFText, read_pdf
+
+    assert MAX_STORED_METADATA_DEPTH == 32
+
+    plan_path, receipt_path, pdfs = frozen_inputs(tmp_path)
+    plan = Plan.model_validate(load_json(plan_path.read_bytes()))
+    receipt = Eligibility.model_validate(load_json(receipt_path.read_bytes()))
+    pdf = read_pdf(pdfs["evaluation-0"].read_bytes())
+    assert isinstance(pdf, PDFText)
+    payload = request_payload(plan, receipt, pdf.text)
+    cfg = types.GenerateContentConfig(**payload["config"])
+    cfg.thinking_config = types.ThinkingConfig(
+        thinking_level=types.ThinkingLevel.MINIMAL
+    )
+    for name, case in UNSTORABLE_BODIES.items():
+
+        def respond(
+            request: httpx.Request, payload_bytes: bytes = case.raw
+        ) -> httpx.Response:
+            return httpx.Response(200, content=payload_bytes)
+
+        with httpx.Client(
+            transport=httpx.MockTransport(respond), trust_env=False
+        ) as http_client:
+            options = types.HttpOptions(
+                base_url="https://aiplatform.googleapis.com",
+                api_version="v1",
+                timeout=60_000,
+                retry_options=types.HttpRetryOptions(attempts=1),
+                httpx_client=http_client,
+            )
+            with genai.Client(
+                vertexai=True,
+                project=plan.project,
+                location=plan.location,
+                http_options=options,
+                credentials=Credentials(token="controlled-transport-only"),  # type: ignore[no-untyped-call]
+            ) as client:
+                if case.sdk_accepts:
+                    client.models.generate_content(
+                        model=MODEL, contents=pdf.text, config=cfg
+                    )
+                else:
+                    with pytest.raises(RecursionError):
+                        client.models.generate_content(
+                            model=MODEL, contents=pdf.text, config=cfg
+                        )
+
+        decoded, body_dict, decode_err = _decode_raw_envelope(case.raw, [])
+        assert isinstance(decoded, Failure), name
+        assert decoded.code == "invalid_envelope", name
+        assert decode_err == case.error_type, name
+        assert (body_dict is None) is case.body_is_none, name
+        if case.expected_model is not None:
+            assert body_dict is not None
+            assert body_dict.get("modelVersion") == case.expected_model
+
+    with pytest.raises(
+        ValueError, match=r"^Out of range float values are not JSON compliant: inf$"
+    ):
+        _require_storable_metadata(load_json(OVERFLOWING_USAGE_BODY))
+    with pytest.raises(
+        ValueError, match=r"^raw response metadata nests too deeply to record$"
+    ):
+        _require_storable_metadata(load_json(DEEP_USAGE_BODY))
+    with pytest.raises(
+        ValueError, match=r"^raw response metadata nests too deeply to record$"
+    ):
+        _require_storable_metadata(load_json(DEEP_5000_USAGE_BODY))
+    with pytest.raises(
+        ValueError, match=r"^raw response metadata exceeds stored byte limit$"
+    ):
+        _require_storable_metadata(load_json(OVERSIZED_MODEL_VERSION_BODY))
+    with pytest.raises(
+        ValueError, match=r"^raw response metadata exceeds stored byte limit$"
+    ):
+        _require_storable_metadata(load_json(OVERSIZED_USAGE_BODY))
+
+    mv_exact, id_exact = _exact_boundary_values()
+    ok_meta, ok_meta_body, ok_meta_err = _decode_raw_envelope(
+        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact), []
+    )
+    assert isinstance(ok_meta, Success)
+    assert ok_meta_body is not None and ok_meta_err is None
+
+    fail_meta, fail_meta_body, fail_meta_err = _decode_raw_envelope(
+        _gemini_envelope(json.dumps(_valid_result()), modelVersion=mv_exact + "a"), []
+    )
+    assert isinstance(fail_meta, Failure)
+    assert fail_meta_body is None and fail_meta_err == "ValueError"
+
     ok_res, ok_res_body, ok_res_err = _decode_raw_envelope(
         _gemini_envelope(
             json.dumps(_valid_result(invoice_id=id_exact)),
@@ -668,12 +726,10 @@ def test_decode_raw_envelope_sdk_acceptance_and_exact_byte_boundaries() -> None:
 def test_prepare_refuses_oversized_allowance_and_fifteen_max_slots_stay_under_8_mib(
     tmp_path: Path, capsys: pytest.CaptureFixture[str]
 ) -> None:
-    from invoice_triage.extraction import canonical, read_artifact
+    from invoice_triage.extraction import read_artifact
     from invoice_triage.model_runner import (
         HOME_NAME,
         MAX_PREPARED_STATE_BYTES,
-        MAX_STORED_METADATA_BYTES,
-        MAX_STORED_RESULT_BYTES,
         main,
     )
 
@@ -753,10 +809,7 @@ def test_prepare_refuses_oversized_allowance_and_fifteen_max_slots_stay_under_8_
     init_size = (common_max / HOME_NAME / "state.json").stat().st_size
     assert init_size <= MAX_PREPARED_STATE_BYTES
 
-    empty_meta = canonical({"returned_model": "", "usage": None})
-    mv_exact = "a" * (MAX_STORED_METADATA_BYTES - len(empty_meta))
-    base_res = canonical(_valid_result(invoice_id="a"))
-    id_exact = "a" * (1 + MAX_STORED_RESULT_BYTES - len(base_res))
+    mv_exact, id_exact = _exact_boundary_values()
     max_body = _gemini_envelope(
         json.dumps(_valid_result(invoice_id=id_exact)),
         modelVersion=mv_exact,
@@ -784,6 +837,116 @@ def test_prepare_refuses_oversized_allowance_and_fifteen_max_slots_stay_under_8_
     assert main(["audit"], common_dir=common_max) == 0
     audit = json.loads(capsys.readouterr().out)
     assert audit["started"] == 15
+
+
+def test_load_state_refuses_resealed_oversized_base_state_and_oversized_attempt(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from invoice_triage import model_runner
+    from invoice_triage.extraction import canonical, digest, load_json
+
+    plan, receipt, pdfs = frozen_inputs(tmp_path)
+    common = tmp_path / "shared-git"
+    common.mkdir()
+    assert (
+        model_runner.main(
+            ["prepare", "--plan", str(plan), "--receipt", str(receipt)],
+            common_dir=common,
+        )
+        == 0
+    )
+    capsys.readouterr()
+
+    # Record a real preflight failure so preflight-0.raw.json exists on disk.
+    assert (
+        model_runner.main(
+            ["send", "--slot", "preflight-0", "--pdf", str(pdfs["preflight-0"])],
+            common_dir=common,
+            transport=httpx.MockTransport(
+                lambda request: httpx.Response(200, content=b"[]")
+            ),
+        )
+        == 2
+    )
+    capsys.readouterr()
+
+    home = common / model_runner.HOME_NAME
+    base_state = json.loads((home / "state.json").read_text())
+
+    def reseal(mutated: dict[str, Any]) -> None:
+        raw_state = canonical(mutated)
+        (home / "state.json").write_bytes(raw_state)
+        seal_payload = {
+            "experiment_id": mutated["plan"]["experiment_id"],
+            "plan_sha256": digest(canonical(mutated["plan"])),
+            "receipt_sha256": digest(canonical(mutated["receipt"])),
+            "state_sha256": digest(raw_state),
+        }
+        (common / (model_runner.HOME_NAME + ".seal.json")).write_bytes(
+            canonical(seal_payload)
+        )
+
+    def assert_reload_refused(expected_message: str) -> None:
+        calls: list[httpx.Request] = []
+
+        def record_call(request: httpx.Request) -> httpx.Response:
+            calls.append(request)
+            return httpx.Response(200, content=b"{}")
+
+        assert model_runner.main(["audit"], common_dir=common) == 2
+        assert expected_message in capsys.readouterr().err
+
+        assert (
+            model_runner.main(
+                ["send", "--slot", "evaluation-0", "--pdf", str(pdfs["evaluation-0"])],
+                common_dir=common,
+                transport=httpx.MockTransport(record_call),
+            )
+            == 2
+        )
+        assert expected_message in capsys.readouterr().err
+        assert calls == []
+
+    # 1. Resealed oversized prepared base state (> 2 MiB) is refused on reload.
+    oversized_base = json.loads(canonical(base_state))
+    heavy_stmt = "\U0001f600" * 8_000
+    for slot_data in oversized_base["plan"]["slots"]:
+        slot_data["token_count_evidence"]["statement"] = heavy_stmt
+    base_ev = dict(oversized_base["receipt"]["evidence"][0], statement=heavy_stmt)
+    oversized_base["receipt"]["evidence"] = [dict(base_ev) for _ in range(10)]
+    reseal(oversized_base)
+    assert_reload_refused("prepared allowance state exceeds stored byte limit")
+
+    # 2. Resealed oversized result on preflight-0 (300 KiB and ~8.36 MB under 8 MiB).
+    for pad_len in (300_000, 8_360_000):
+        oversized_result = json.loads(canonical(base_state))
+        oversized_result["attempts"]["preflight-0"]["result"] = _valid_result(
+            invoice_id="a" * pad_len
+        )
+        reseal(oversized_result)
+        assert (home / "state.json").stat().st_size <= 8 * 1024 * 1024
+        assert_reload_refused("stored attempt result exceeds stored byte limit")
+
+    # 3. Resealed attempt exceeding MAX_STORED_ATTEMPT_BYTES via extra attempt fields.
+    oversized_attempt = json.loads(canonical(base_state))
+    oversized_attempt["attempts"]["preflight-0"]["padding"] = "a" * 400_000
+    reseal(oversized_attempt)
+    assert_reload_refused("stored attempt exceeds stored byte limit")
+
+    # 4. Resealed attempt carrying depth-33 usage metadata is refused on reload.
+    deep_usage_attempt = json.loads(canonical(base_state))
+    deep_usage_attempt["attempts"]["preflight-0"]["usage"] = load_json(DEEP_USAGE_BODY)[
+        "usageMetadata"
+    ]
+    reseal(deep_usage_attempt)
+    assert_reload_refused("raw response metadata nests too deeply to record")
+
+    assert (
+        model_runner.MAX_STORED_ATTEMPT_BYTES
+        == model_runner.MAX_STORED_METADATA_BYTES
+        + model_runner.MAX_STORED_RESULT_BYTES
+        + 4_096
+    )
 
 
 @pytest.mark.parametrize(
