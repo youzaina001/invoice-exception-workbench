@@ -286,6 +286,85 @@ def experiment(
     return common, pdfs
 
 
+def _valid_result(invoice_id: str = "R-00") -> dict[str, Any]:
+    return {
+        "version": "1",
+        "status": "ok",
+        "fields": {
+            name: {"state": "value", "value": value, "evidence": []}
+            for name, value in {
+                "invoice_id": invoice_id,
+                "supplier_id": "SUP-001",
+                "invoice_date": "2026-10-22",
+                "currency": "EUR",
+                "amount_minor": 1234,
+            }.items()
+        },
+    }
+
+
+def _gemini_envelope(text: str, **extra: Any) -> bytes:
+    """Build a final single-candidate STOP response carrying text and extras."""
+    return json.dumps(
+        {
+            "candidates": [
+                {
+                    "content": {"role": "model", "parts": [{"text": text}]},
+                    "finishReason": "STOP",
+                }
+            ],
+            **extra,
+        }
+    ).encode()
+
+
+def _envelope_with_raw_json(text: str, extra_fields_json: str) -> bytes:
+    """Embed raw JSON properties (such as 1e400 or deep nesting) into an envelope."""
+    base = _gemini_envelope(text)
+    return base[:-1] + b"," + extra_fields_json.encode() + b"}"
+
+
+DEEPLY_NESTED_BODY = b'{"a":' * 100_000 + b"1" + b"}" * 100_000
+DEEP_RESULT_TEXT_BODY = _gemini_envelope(DEEPLY_NESTED_BODY.decode())
+OVERFLOWING_USAGE_BODY = _envelope_with_raw_json(
+    json.dumps(_valid_result()), '"usageMetadata":{"extra":1e400}'
+)
+DEEP_USAGE_BODY = _envelope_with_raw_json(
+    json.dumps(_valid_result()),
+    '"usageMetadata":{"extra":' + "[" * 32 + "1" + "]" * 32 + "}",
+)
+DEEP_5000_USAGE_BODY = _envelope_with_raw_json(
+    json.dumps(_valid_result()),
+    '"usageMetadata":{"extra":' + "[" * 5_000 + "]" * 5_000 + "}",
+)
+OVERSIZED_MODEL_VERSION_BODY = _gemini_envelope(
+    json.dumps(_valid_result()), modelVersion="é" * 12_000
+)
+OVERSIZED_USAGE_BODY = _envelope_with_raw_json(
+    json.dumps(_valid_result()),
+    '"usageMetadata":{"extra":[' + ",".join(["1e15"] * 4_000) + "]}",
+)
+OVERSIZED_RESULT_BODY = _gemini_envelope(
+    json.dumps(_valid_result(invoice_id="é" * 50_000)),
+    modelVersion="gemini-3.5-flash-lite",
+)
+
+UNSTORABLE_BODIES: dict[str, tuple[bytes, str, str | None]] = {
+    "deeply-nested": (DEEPLY_NESTED_BODY, "RecursionError", None),
+    "deep-result-text": (DEEP_RESULT_TEXT_BODY, "RecursionError", None),
+    "overflowing-usage": (OVERFLOWING_USAGE_BODY, "ValueError", None),
+    "deep-usage-33": (DEEP_USAGE_BODY, "ValueError", None),
+    "deep-usage-5000": (DEEP_5000_USAGE_BODY, "ValueError", None),
+    "oversized-model-version": (OVERSIZED_MODEL_VERSION_BODY, "ValueError", None),
+    "oversized-usage": (OVERSIZED_USAGE_BODY, "ValueError", None),
+    "oversized-result": (
+        OVERSIZED_RESULT_BODY,
+        "ValueError",
+        "gemini-3.5-flash-lite",
+    ),
+}
+
+
 @pytest.mark.parametrize(
     "fault",
     [
@@ -295,6 +374,7 @@ def experiment(
         "invalid-json",
         "tool-part",
         "invalid-fields",
+        *UNSTORABLE_BODIES,
     ],
 )
 def test_first_failure_consumes_slot_without_retry(
@@ -302,7 +382,7 @@ def test_first_failure_consumes_slot_without_retry(
     capsys: pytest.CaptureFixture[str],
     fault: str,
 ) -> None:
-    from invoice_triage.model_runner import main
+    from invoice_triage.model_runner import HOME_NAME, main
 
     common, pdfs = experiment
     calls = []
@@ -319,6 +399,8 @@ def test_first_failure_consumes_slot_without_retry(
             )
         if fault == "invalid-json":
             return httpx.Response(200, content=b"not JSON")
+        if fault in UNSTORABLE_BODIES:
+            return httpx.Response(200, content=UNSTORABLE_BODIES[fault][0])
         part = (
             {"functionCall": {"name": "must_never_execute", "args": {}}}
             if fault == "tool-part"
@@ -356,6 +438,76 @@ def test_first_failure_consumes_slot_without_retry(
     assert attempt["actual_cost_usd"] is None
     assert attempt["status"] == ("reserved" if fault == "lost-response" else "failure")
     assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 2
+    if fault in UNSTORABLE_BODIES:
+        body, error_type, expected_model = UNSTORABLE_BODIES[fault]
+        # A billed body the runner cannot decode or store is still recorded cleanly.
+        assert (common / HOME_NAME / "evaluation-0.raw.json").read_bytes() == body
+        assert attempt["result"]["code"] == "invalid_envelope"
+        assert attempt["raw_sha256"] == hashlib.sha256(body).hexdigest()
+        assert attempt["error_type"] == error_type
+        if expected_model is None:
+            assert attempt.get("returned_model") is None
+            assert attempt.get("usage") is None
+            if fault != "deep-result-text":
+                assert "returned_model" not in attempt
+                assert "usage" not in attempt
+        else:
+            assert attempt["returned_model"] == expected_model
+            assert attempt.get("usage") is None
+        assert (common / HOME_NAME / "state.json").stat().st_size < 65_536
+
+
+@pytest.mark.parametrize(
+    "case,raw,expect_usage",
+    [
+        (
+            "depth-32-boundary",
+            _envelope_with_raw_json(
+                json.dumps(_valid_result()),
+                '"modelVersion":"gemini-3.5-flash-lite",'
+                '"usageMetadata":{"extra":' + "[" * 31 + "1" + "]" * 31 + "}",
+            ),
+            True,
+        ),
+        (
+            "unstored-deep-and-overflowing",
+            _envelope_with_raw_json(
+                json.dumps(_valid_result()),
+                '"modelVersion":"gemini-3.5-flash-lite",'
+                '"unusedMetadata":{"deep":'
+                + "[" * 40
+                + "1"
+                + "]" * 40
+                + ',"big":1e400}',
+            ),
+            False,
+        ),
+    ],
+    ids=["depth-32-boundary", "unstored-deep-and-overflowing"],
+)
+def test_storable_depth_boundary_and_unstored_fields_succeed(
+    experiment: tuple[Path, dict[str, Path]],
+    capsys: pytest.CaptureFixture[str],
+    case: str,
+    raw: bytes,
+    expect_usage: bool,
+) -> None:
+    from invoice_triage.model_runner import main
+
+    common, pdfs = experiment
+    args = ["send", "--slot", "evaluation-0", "--pdf", str(pdfs["evaluation-0"])]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=raw))
+    assert main(args, common_dir=common, transport=transport) == 0, case
+    sent = json.loads(capsys.readouterr().out)
+    assert sent["status"] == "complete"
+    assert sent["returned_model"] == "gemini-3.5-flash-lite"
+    if expect_usage:
+        assert sent["usage"] is not None
+    else:
+        assert sent["usage"] is None
+    assert main(["audit"], common_dir=common) == 0
+    capsys.readouterr()
+    assert main(["replay", "--slot", "evaluation-0"], common_dir=common) == 0
 
 
 @pytest.mark.parametrize(

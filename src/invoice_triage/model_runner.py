@@ -44,6 +44,9 @@ SDK_VERSION = "2.32.0"
 TIMEOUT_MS = 60_000
 HOME_NAME = "invoice-triage-pdf-experiment-v1"
 ROLES = {"evaluation": 10, "development": 3, "tuning": 1, "preflight": 1}
+MAX_ENVELOPE_DEPTH = 32
+MAX_STORED_METADATA_BYTES = 65_536
+MAX_STORED_RESULT_BYTES = 262_144
 
 
 class _Evidence(StrictModel):
@@ -359,6 +362,27 @@ def request_payload(plan: Plan, receipt: Eligibility, text: str) -> dict[str, An
     }
 
 
+def _require_storable_metadata(body: dict[str, Any]) -> None:
+    """Refuse stored metadata that is too deep, non-finite, or oversized."""
+    stored = {
+        "returned_model": body.get("modelVersion"),
+        "usage": body.get("usageMetadata"),
+    }
+    stack: list[tuple[dict[str, Any] | list[Any], int]] = [
+        (value, 1) for value in stored.values() if isinstance(value, dict | list)
+    ]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_ENVELOPE_DEPTH:
+            raise ValueError("raw response metadata nests too deeply to record")
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend(
+            (child, depth + 1) for child in children if isinstance(child, dict | list)
+        )
+    if len(canonical(stored)) > MAX_STORED_METADATA_BYTES:
+        raise ValueError("raw response metadata exceeds stored byte limit")
+
+
 def _decode_raw_envelope(
     raw: bytes, pages: list[str]
 ) -> tuple[Success | Failure, dict[str, Any] | None, str | None]:
@@ -367,6 +391,7 @@ def _decode_raw_envelope(
         body = load_json(raw)
         if not isinstance(body, dict):
             raise ValueError("raw response root must be a JSON object")
+        _require_storable_metadata(body)
         body_dict = body
         candidates = body.get("candidates")
         if not isinstance(candidates, list) or len(candidates) != 1:
@@ -389,8 +414,11 @@ def _decode_raw_envelope(
                 raise ValueError("non-text envelope")
             texts.append(text)
         decoded = validate_result(load_json("".join(texts).encode()), pages)
+        if len(canonical(decoded.model_dump(mode="json"))) > MAX_STORED_RESULT_BYTES:
+            raise ValueError("decoded result exceeds stored byte limit")
         return decoded, body_dict, None
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except (ValueError, KeyError, TypeError, AttributeError, RecursionError) as exc:
+        # Billed responses that fail decode or storage limits still record as failures.
         return (
             Failure(
                 version="1",
@@ -636,9 +664,11 @@ def verify_archived_run(
                     )
                     if first != expected:
                         raise ValueError("saved result differs from first raw response")
-                    if body is not None and (
-                        attempt.get("returned_model") != body.get("modelVersion")
-                        or attempt.get("usage") != body.get("usageMetadata")
+                    expected_model = None if body is None else body.get("modelVersion")
+                    expected_usage = None if body is None else body.get("usageMetadata")
+                    if (
+                        attempt.get("returned_model") != expected_model
+                        or attempt.get("usage") != expected_usage
                     ):
                         raise ValueError(
                             "returned version/usage differs from first raw response"

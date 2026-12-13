@@ -5,12 +5,23 @@ from __future__ import annotations
 import hashlib
 import json
 import shutil
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 
 import httpx
 import pytest
-from test_model_runner import frozen_inputs
+from test_model_runner import (
+    DEEP_5000_USAGE_BODY,
+    DEEP_RESULT_TEXT_BODY,
+    DEEP_USAGE_BODY,
+    DEEPLY_NESTED_BODY,
+    OVERFLOWING_USAGE_BODY,
+    OVERSIZED_MODEL_VERSION_BODY,
+    OVERSIZED_RESULT_BODY,
+    OVERSIZED_USAGE_BODY,
+    frozen_inputs,
+)
 
 from invoice_triage.deterministic import extract_fields
 from invoice_triage.pdf_text import ADAPTER, PDFText, read_pdf
@@ -209,24 +220,85 @@ def test_verify_archived_run_refuses_tampered_reservation_and_model_arm(
         model_runner.verify_archived_run(manifest_model, artifacts, mutated_arms)
 
 
+def _with_sealed_state(
+    artifacts: Mapping[str, bytes],
+    state_name: str,
+    seal_name: str,
+    state: dict[str, Any],
+    seal: dict[str, Any],
+) -> dict[str, bytes]:
+    from invoice_triage import extraction
+
+    updated_seal = {
+        **seal,
+        "state_sha256": extraction.digest(extraction.canonical(state)),
+    }
+    return {
+        **artifacts,
+        state_name: extraction.canonical(state),
+        seal_name: extraction.canonical(updated_seal),
+    }
+
+
 @pytest.mark.parametrize(
-    "raw_payload",
+    "raw_payload,expected_model,body_is_none",
     [
-        b"[]",
-        json.dumps(
-            {"candidates": [{"finishReason": "STOP", "content": None}]}
-        ).encode(),
-        json.dumps(
-            {"candidates": [{"finishReason": "STOP", "content": {"parts": [None]}}]}
-        ).encode(),
-        json.dumps(
-            {"candidates": [{"finishReason": "STOP", "content": {"parts": [["text"]]}}]}
-        ).encode(),
+        (b"[]", None, True),
+        (
+            json.dumps(
+                {"candidates": [{"finishReason": "STOP", "content": None}]}
+            ).encode(),
+            None,
+            False,
+        ),
+        (
+            json.dumps(
+                {"candidates": [{"finishReason": "STOP", "content": {"parts": [None]}}]}
+            ).encode(),
+            None,
+            False,
+        ),
+        (
+            json.dumps(
+                {
+                    "candidates": [
+                        {"finishReason": "STOP", "content": {"parts": [["text"]]}}
+                    ]
+                }
+            ).encode(),
+            None,
+            False,
+        ),
+        (DEEPLY_NESTED_BODY, None, True),
+        (DEEP_RESULT_TEXT_BODY, None, False),
+        (OVERFLOWING_USAGE_BODY, None, True),
+        (DEEP_USAGE_BODY, None, True),
+        (DEEP_5000_USAGE_BODY, None, True),
+        (OVERSIZED_MODEL_VERSION_BODY, None, True),
+        (OVERSIZED_USAGE_BODY, None, True),
+        (OVERSIZED_RESULT_BODY, "gemini-3.5-flash-lite", False),
     ],
-    ids=["non-dict-root", "null-content", "null-part", "list-part"],
+    ids=[
+        "non-dict-root",
+        "null-content",
+        "null-part",
+        "list-part",
+        "deeply-nested",
+        "deep-result-text",
+        "overflowing-usage",
+        "deep-usage-33",
+        "deep-usage-5000",
+        "oversized-model-version",
+        "oversized-usage",
+        "oversized-result",
+    ],
 )
 def test_verify_archived_run_handles_malformed_raw_gemini_envelopes(
-    tmp_path: Path, capsys: pytest.CaptureFixture[str], raw_payload: bytes
+    tmp_path: Path,
+    capsys: pytest.CaptureFixture[str],
+    raw_payload: bytes,
+    expected_model: str | None,
+    body_is_none: bool,
 ) -> None:
     from invoice_triage import evaluation, extraction, model_runner
 
@@ -241,23 +313,42 @@ def test_verify_archived_run_handles_malformed_raw_gemini_envelopes(
 
     state = extraction.load_json(artifacts[manifest_model.run.state])
     state["attempts"]["evaluation-7"]["raw_sha256"] = extraction.digest(raw_payload)
-    state["attempts"]["evaluation-7"]["returned_model"] = None
+    state["attempts"]["evaluation-7"]["returned_model"] = expected_model
     state["attempts"]["evaluation-7"]["usage"] = None
     seal = extraction.load_json(artifacts[manifest_model.run.seal])
-    seal["state_sha256"] = extraction.digest(extraction.canonical(state))
 
-    mutated_artifacts = dict(artifacts)
-    mutated_artifacts[raw_name] = raw_payload
-    mutated_artifacts[manifest_model.run.state] = extraction.canonical(state)
-    mutated_artifacts[manifest_model.run.seal] = extraction.canonical(seal)
+    base_artifacts = {**artifacts, raw_name: raw_payload}
+    mutated_artifacts = _with_sealed_state(
+        base_artifacts, manifest_model.run.state, manifest_model.run.seal, state, seal
+    )
 
     evidence = model_runner.verify_archived_run(manifest_model, mutated_artifacts, arms)
     assert evidence["attempts"]["evaluation-7"]["status"] == "failure"
 
+    if body_is_none:
+        for field, forged_value in (
+            ("returned_model", "gemini-3.5-flash-lite"),
+            ("usage", {"promptTokenCount": 1}),
+        ):
+            forged_state = json.loads(extraction.canonical(state))
+            forged_state["attempts"]["evaluation-7"][field] = forged_value
+            forged_artifacts = _with_sealed_state(
+                base_artifacts,
+                manifest_model.run.state,
+                manifest_model.run.seal,
+                forged_state,
+                seal,
+            )
+            with pytest.raises(
+                ValueError,
+                match="returned version/usage differs from first raw response",
+            ):
+                model_runner.verify_archived_run(manifest_model, forged_artifacts, arms)
+
     state["attempts"]["evaluation-7"]["result"] = gold["opaque-7"]
-    seal["state_sha256"] = extraction.digest(extraction.canonical(state))
-    mutated_artifacts[manifest_model.run.state] = extraction.canonical(state)
-    mutated_artifacts[manifest_model.run.seal] = extraction.canonical(seal)
+    mutated_artifacts = _with_sealed_state(
+        base_artifacts, manifest_model.run.state, manifest_model.run.seal, state, seal
+    )
     mutated_arms = {
         **arms,
         "model": {**arms["model"], "opaque-7": gold["opaque-7"]},
