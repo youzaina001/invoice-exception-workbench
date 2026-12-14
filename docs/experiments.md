@@ -125,9 +125,22 @@ The first response bytes are saved before envelope/result validation. Saved
 provenance includes source/text/request/prompt/schema/code identities, requested
 and returned model where available, timestamps, usage and failure type. Unknown
 actual cost stays unavailable; the reserved worst-case charge is not a bill.
-`replay` verifies the sealed state and first-response hashes without constructing
-a provider client. An interrupted unfinished send remains reserved and refuses
-replay/resend pending evidence inspection. These local proofs establish neither
+Prepared allowance state (at most 2 MiB), stored metadata (`modelVersion` and
+`usageMetadata`, at most 64 KiB canonical JSON, container depth 32, and finite
+numbers), stored validated results (at most 256 KiB), and each stored attempt
+entry (at most 324 KiB canonical JSON) are bounded so `state.json` stays below
+the 8 MiB artifact ceiling. Responses that fail decoding or exceed those bounds
+record as `invalid_envelope` failures retaining `raw_sha256` and `error_type`,
+while omitting `returned_model` and `usage` whenever envelope metadata cannot be
+parsed or stored.
+Reload (`_load_state`) and archive `replay` (`verify_archived_run`) both verify
+the sealed state, prepared-state and stored-attempt bounds, first-response
+hashes, and refusal of raw responses on `reserved` slots, without constructing a
+provider client. Archive verification (`verify_archived_run`) also compares
+canonical `returned_model` and `usage` across all recorded slots against the
+archived raw responses. An interrupted unfinished send remains reserved and
+refuses replay/resend pending evidence inspection. These local proofs establish
+neither
 the required live comparison nor held-out performance or billing eligibility.
 
 SDK references: [official documentation](https://googleapis.github.io/python-genai/)

@@ -44,10 +44,17 @@ SDK_VERSION = "2.32.0"
 TIMEOUT_MS = 60_000
 HOME_NAME = "invoice-triage-pdf-experiment-v1"
 ROLES = {"evaluation": 10, "development": 3, "tuning": 1, "preflight": 1}
+MAX_STORED_METADATA_DEPTH = 32
+MAX_STORED_METADATA_BYTES = 65_536
+MAX_STORED_RESULT_BYTES = 262_144
+MAX_STORED_ATTEMPT_BYTES = MAX_STORED_METADATA_BYTES + MAX_STORED_RESULT_BYTES + 4_096
+MAX_PREPARED_STATE_BYTES = 2 * 1024 * 1024
+_MAX_STATE_ARTIFACT_BYTES = 8 * 1024 * 1024
+_DECODE_ERRORS = (ValueError, KeyError, TypeError, AttributeError, RecursionError)
 
 
 class _Evidence(StrictModel):
-    url: str
+    url: str = Field(max_length=2_048)
     sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
     statement: str = Field(min_length=20, max_length=8000)
 
@@ -230,6 +237,13 @@ def _atomic_json(path: Path, value: Any) -> None:
         temporary.unlink(missing_ok=True)
 
 
+def _require_prepared_state_budget(state: Mapping[str, Any]) -> None:
+    """Reject oversized base state so 15 bounded attempts stay below 8 MiB."""
+    base_state = {**state, "attempts": {}}
+    if len(canonical(base_state)) > MAX_PREPARED_STATE_BYTES:
+        raise ValueError("prepared allowance state exceeds stored byte limit")
+
+
 def _save_state(home: Path, state: dict[str, Any]) -> None:
     _atomic_json(home / "state.json", state)
     _atomic_json(
@@ -328,14 +342,18 @@ def _load_state(home: Path) -> dict[str, Any]:
     }:
         raise ValueError("allowance state/identity seal mismatch")
     plan = _checked_plan(state["plan"])
+    _require_prepared_state_budget(state)
     if state["code_sha256"] != code_identity():
         raise ValueError("frozen runner/contract changed; no new allowance or send")
     slots = {slot.id for slot in plan.slots}
     if not isinstance(state["attempts"], dict) or not set(state["attempts"]) <= slots:
         raise ValueError("allowance contains unknown or excessive sends")
     for name, attempt in state["attempts"].items():
+        _require_stored_attempt_bounds(attempt)
         if attempt["status"] not in {"reserved", "complete", "failure"}:
             raise ValueError("invalid reservation status")
+        if attempt["status"] == "reserved" and attempt.get("raw_sha256") is not None:
+            raise ValueError("reserved send cannot carry a first raw response")
         if attempt.get("raw_sha256") is not None:
             if digest(read_artifact(home, f"{name}.raw.json")) != attempt["raw_sha256"]:
                 raise ValueError("first raw response hash mismatch")
@@ -359,14 +377,59 @@ def request_payload(plan: Plan, receipt: Eligibility, text: str) -> dict[str, An
     }
 
 
+def _require_stored_metadata(returned_model: Any, usage: Any) -> None:
+    """Refuse stored metadata that is too deep, non-finite, or oversized."""
+    stored = {
+        "returned_model": returned_model,
+        "usage": usage,
+    }
+    stack: list[tuple[dict[str, Any] | list[Any], int]] = [
+        (value, 1) for value in stored.values() if isinstance(value, dict | list)
+    ]
+    while stack:
+        value, depth = stack.pop()
+        if depth > MAX_STORED_METADATA_DEPTH:
+            raise ValueError("raw response metadata nests too deeply to record")
+        children = value.values() if isinstance(value, dict) else value
+        stack.extend(
+            (child, depth + 1) for child in children if isinstance(child, dict | list)
+        )
+    if len(canonical(stored)) > MAX_STORED_METADATA_BYTES:
+        raise ValueError("raw response metadata exceeds stored byte limit")
+
+
+def _require_storable_metadata(body: dict[str, Any]) -> None:
+    """Refuse raw response metadata that is too deep, non-finite, or oversized."""
+    _require_stored_metadata(body.get("modelVersion"), body.get("usageMetadata"))
+
+
+def _require_stored_attempt_bounds(attempt: object) -> None:
+    """Refuse oversized or unstorable attempt entries on reload or archive replay."""
+    if not isinstance(attempt, dict):
+        raise ValueError("corrupt allowance attempt")
+    _require_stored_metadata(attempt.get("returned_model"), attempt.get("usage"))
+    if "result" in attempt:
+        if len(canonical(attempt["result"])) > MAX_STORED_RESULT_BYTES:
+            raise ValueError("stored attempt result exceeds stored byte limit")
+    if len(canonical(attempt)) > MAX_STORED_ATTEMPT_BYTES:
+        raise ValueError("stored attempt exceeds stored byte limit")
+
+
+def _parse_storable_body(raw: bytes) -> dict[str, Any]:
+    """Parse a raw JSON object whose stored metadata fits runner bounds."""
+    body = load_json(raw)
+    if not isinstance(body, dict):
+        raise ValueError("raw response root must be a JSON object")
+    _require_storable_metadata(body)
+    return body
+
+
 def _decode_raw_envelope(
     raw: bytes, pages: list[str]
 ) -> tuple[Success | Failure, dict[str, Any] | None, str | None]:
     body_dict: dict[str, Any] | None = None
     try:
-        body = load_json(raw)
-        if not isinstance(body, dict):
-            raise ValueError("raw response root must be a JSON object")
+        body = _parse_storable_body(raw)
         body_dict = body
         candidates = body.get("candidates")
         if not isinstance(candidates, list) or len(candidates) != 1:
@@ -389,8 +452,11 @@ def _decode_raw_envelope(
                 raise ValueError("non-text envelope")
             texts.append(text)
         decoded = validate_result(load_json("".join(texts).encode()), pages)
+        if len(canonical(decoded.model_dump(mode="json"))) > MAX_STORED_RESULT_BYTES:
+            raise ValueError("decoded result exceeds stored byte limit")
         return decoded, body_dict, None
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except _DECODE_ERRORS as exc:
+        # Billed responses that fail decode or storage limits still record as failures.
         return (
             Failure(
                 version="1",
@@ -527,6 +593,8 @@ def verify_archived_run(
         raise ValueError(
             "first-output development analysis uses the three frozen scored slots"
         )
+    if len(artifacts[run.state]) > _MAX_STATE_ARTIFACT_BYTES:
+        raise ValueError("saved allowance state exceeds 8 MiB")
     state, seal = load_json(artifacts[run.state]), load_json(artifacts[run.seal])
     if seal != {
         "experiment_id": state["plan"]["experiment_id"],
@@ -537,6 +605,7 @@ def verify_archived_run(
         raise ValueError("saved allowance seal mismatch")
     plan = _checked_plan(state["plan"])
     receipt = Eligibility.model_validate(state["receipt"])
+    _require_prepared_state_budget(state)
     if state["planned_reservation_usd"] != str(_planned_charge(plan, receipt)):
         raise ValueError("saved reservation total differs from frozen accounting")
     if (
@@ -557,8 +626,10 @@ def verify_archived_run(
         raise ValueError("analysis documents differ from the frozen slot assignment")
     attempts = state["attempts"]
     known = {s.id: s for s in plan.slots}
-    if not set(attempts) <= set(known):
+    if not isinstance(attempts, dict) or not set(attempts) <= set(known):
         raise ValueError("saved allowance has unknown sends")
+    for attempt in attempts.values():
+        _require_stored_attempt_bounds(attempt)
     if set(run.raw_files) != {
         name for name, a in attempts.items() if a.get("raw_sha256") is not None
     }:
@@ -581,11 +652,33 @@ def verify_archived_run(
             raise ValueError(
                 "send precedes freeze or lacks eligible accounting at dispatch"
             )
-        if (
-            attempt.get("raw_sha256") is not None
-            and digest(artifacts[run.raw_files[name]]) != attempt["raw_sha256"]
+        if attempt["status"] == "reserved" and attempt.get("raw_sha256") is not None:
+            raise ValueError("reserved send cannot carry a first raw response")
+        if attempt.get("raw_sha256") is not None:
+            raw = artifacts[run.raw_files[name]]
+            if digest(raw) != attempt["raw_sha256"]:
+                raise ValueError("first raw response hash mismatch")
+            try:
+                body: dict[str, Any] | None = _parse_storable_body(raw)
+            except _DECODE_ERRORS:
+                body = None
+            expected_model = None if body is None else body.get("modelVersion")
+            expected_usage = None if body is None else body.get("usageMetadata")
+        else:
+            expected_model = None
+            expected_usage = None
+        if canonical(
+            {
+                "returned_model": attempt.get("returned_model"),
+                "usage": attempt.get("usage"),
+            }
+        ) != canonical(
+            {
+                "returned_model": expected_model,
+                "usage": expected_usage,
+            }
         ):
-            raise ValueError("first raw response hash mismatch")
+            raise ValueError("returned version/usage differs from first raw response")
     for doc in manifest.documents:
         source = artifacts[doc.pdf]
         slot = slots[doc.id]
@@ -631,18 +724,11 @@ def verify_archived_run(
             else:
                 expected = validate_result(attempt["result"], pdf.pages)
                 if attempt.get("raw_sha256") is not None:
-                    first, body, _ = _decode_raw_envelope(
+                    first, _, _ = _decode_raw_envelope(
                         artifacts[run.raw_files[slot.id]], pdf.pages
                     )
                     if first != expected:
                         raise ValueError("saved result differs from first raw response")
-                    if body is not None and (
-                        attempt.get("returned_model") != body.get("modelVersion")
-                        or attempt.get("usage") != body.get("usageMetadata")
-                    ):
-                        raise ValueError(
-                            "returned version/usage differs from first raw response"
-                        )
                 elif not isinstance(expected, Failure):
                     raise ValueError("successful output lacks a first raw response")
         if arms[run.model_arm][doc.id] != expected.model_dump(mode="json"):
@@ -706,7 +792,6 @@ def main(
                 plan = _checked_plan(_read_json(args.plan))
                 receipt = _checked_receipt(_read_json(args.receipt), plan)
                 total = _planned_charge(plan, receipt)
-                home.mkdir(mode=0o700)
                 state: dict[str, Any] = {
                     "version": "1",
                     "plan": plan.model_dump(mode="json"),
@@ -715,6 +800,8 @@ def main(
                     "planned_reservation_usd": str(total),
                     "attempts": {},
                 }
+                _require_prepared_state_budget(state)
+                home.mkdir(mode=0o700)
                 _save_state(home, state)
                 output: Any = {
                     "slots": ROLES,
