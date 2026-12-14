@@ -133,11 +133,14 @@ the 8 MiB artifact ceiling. Responses that fail decoding or exceed those bounds
 record as `invalid_envelope` failures retaining `raw_sha256` and `error_type`,
 while omitting `returned_model` and `usage` whenever envelope metadata cannot be
 parsed or stored.
-Reload and archive `replay` verify the sealed state, prepared-state and
-stored-attempt bounds, first-response hashes, canonical `returned_model` and
-`usage` across all recorded slots, and refusal of raw responses on `reserved`
-slots, without constructing a provider client. An interrupted unfinished send remains reserved and refuses
-replay/resend pending evidence inspection. These local proofs establish neither
+Reload (`_load_state`) and archive `replay` (`verify_archived_run`) both verify
+the sealed state, prepared-state and stored-attempt bounds, first-response
+hashes, and refusal of raw responses on `reserved` slots, without constructing a
+provider client. Archive verification (`verify_archived_run`) also compares
+canonical `returned_model` and `usage` across all recorded slots against the
+archived raw responses. An interrupted unfinished send remains reserved and
+refuses replay/resend pending evidence inspection. These local proofs establish
+neither
 the required live comparison nor held-out performance or billing eligibility.
 
 SDK references: [official documentation](https://googleapis.github.io/python-genai/)

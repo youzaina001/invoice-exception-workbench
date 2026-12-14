@@ -1,7 +1,7 @@
 {
   "version": "1",
-  "manifest_sha256": "f625cfb82393251a41cc9b0ce18094d47008af55d621d53cdada40f385994aa3",
-  "code_sha256": "13304c7effcaefbe57be117aed3e217bfc114e984d7f36029706fa51ecf8e3c2",
+  "manifest_sha256": "47ca72da7cbdadd72cbc7a778770e8303ed05c841838a2a1c93f8541e042b358",
+  "code_sha256": "b00c973860daf837fc6f90af3f9513f214b6a8c3d43e3c3135d3853858a6e741",
   "core_revision": "ba683bb8343803771599f4d4287205a9b31fff0a",
   "policy": "confirm-unchanged-then-declared-source-replacement-v1",
   "expected": {

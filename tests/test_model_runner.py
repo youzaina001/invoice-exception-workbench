@@ -917,7 +917,8 @@ def test_load_state_refuses_resealed_oversized_base_state_and_oversized_attempt(
     reseal(oversized_base)
     assert_reload_refused("prepared allowance state exceeds stored byte limit")
 
-    # 2. Resealed oversized result on preflight-0 (300 KiB and ~8.36 MB under 8 MiB).
+    # 2. Resealed oversized result on preflight-0 (300,000-byte and 8,360,000-byte
+    # invoice_id values; 300,345 canonical bytes for the smaller case, under 8 MiB).
     for pad_len in (300_000, 8_360_000):
         oversized_result = json.loads(canonical(base_state))
         oversized_result["attempts"]["preflight-0"]["result"] = _valid_result(

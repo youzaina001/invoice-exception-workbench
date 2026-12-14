@@ -11,7 +11,7 @@ from typing import Any
 
 import httpx
 import pytest
-from test_model_runner import UNSTORABLE_BODIES, frozen_inputs
+from test_model_runner import DEEP_USAGE_BODY, UNSTORABLE_BODIES, frozen_inputs
 
 from invoice_triage.deterministic import extract_fields
 from invoice_triage.pdf_text import ADAPTER, PDFText, read_pdf
@@ -594,7 +594,8 @@ def test_verify_archived_run_refuses_oversized_base_state_and_stored_attempts(
         "usage": None,
     }
 
-    # 2. Oversized result on preflight-0 (300 KiB, state < 8 MiB) is refused.
+    # 2. Oversized result on preflight-0 (300,000-byte invoice_id, 300,345 canonical
+    # bytes, state < 8 MiB) is refused.
     oversized_result_300k = json.loads(extraction.canonical(preflight_base))
     big_result = json.loads(
         extraction.canonical(state["attempts"]["evaluation-0"]["result"])
@@ -610,7 +611,7 @@ def test_verify_archived_run_refuses_oversized_base_state_and_stored_attempts(
         "stored attempt result exceeds stored byte limit",
     )
 
-    # 3. Synthetic > 8 MiB state artifact (Codex Spec #1) is refused before parsing.
+    # 3. Synthetic > 8 MiB state artifact is refused before parsing.
     oversized_result_8m = json.loads(extraction.canonical(preflight_base))
     huge_result = json.loads(
         extraction.canonical(state["attempts"]["evaluation-0"]["result"])
@@ -638,6 +639,34 @@ def test_verify_archived_run_refuses_oversized_base_state_and_stored_attempts(
         arms,
         "stored attempt exceeds stored byte limit",
     )
+
+    # 5. Resealed attempt carrying depth-33 usage metadata is refused.
+    deep_usage_attempt = json.loads(extraction.canonical(preflight_base))
+    deep_usage_attempt["attempts"]["preflight-0"]["usage"] = extraction.load_json(
+        DEEP_USAGE_BODY
+    )["usageMetadata"]
+    _assert_archive_refusal(
+        preflight_manifest,
+        preflight_artifacts,
+        deep_usage_attempt,
+        seal,
+        arms,
+        "raw response metadata nests too deeply to record",
+    )
+
+    # 6. Resealed non-dict attempt entry is refused with ValueError, not AttributeError.
+    bad_attempts: tuple[object, ...] = (None, [], True, 1)
+    for bad_attempt in bad_attempts:
+        non_dict_attempt = json.loads(extraction.canonical(state))
+        non_dict_attempt["attempts"]["preflight-0"] = bad_attempt
+        _assert_archive_refusal(
+            manifest_model,
+            artifacts,
+            non_dict_attempt,
+            seal,
+            arms,
+            "corrupt allowance attempt",
+        )
 
 
 def test_extraction_json_and_artifact_primitives(tmp_path: Path) -> None:

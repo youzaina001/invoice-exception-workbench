@@ -628,13 +628,14 @@ def verify_archived_run(
     known = {s.id: s for s in plan.slots}
     if not isinstance(attempts, dict) or not set(attempts) <= set(known):
         raise ValueError("saved allowance has unknown sends")
+    for attempt in attempts.values():
+        _require_stored_attempt_bounds(attempt)
     if set(run.raw_files) != {
         name for name, a in attempts.items() if a.get("raw_sha256") is not None
     }:
         raise ValueError("first raw response inventory differs from all consumed slots")
     frozen_at = _stamp(provenance.frozen_at)
     for name, attempt in attempts.items():
-        _require_stored_attempt_bounds(attempt)
         if attempt["status"] not in {"reserved", "complete", "failure"}:
             raise ValueError("invalid saved send status")
         if attempt["maximum_charge_usd"] != str(_charge(known[name], receipt)):
