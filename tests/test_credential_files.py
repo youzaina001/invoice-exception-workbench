@@ -25,12 +25,17 @@ def _mode(path: Path) -> int:
 
 @pytest.fixture()
 def rights_come_from_creation(monkeypatch: pytest.MonkeyPatch) -> Iterator[None]:
-    """Use the widest umask and make chmod do nothing.
+    """Use the widest umask and refuse every later change of rights.
 
     The rights seen in a test are then the rights the file was created with.
     """
-    monkeypatch.setattr(os, "chmod", lambda *args, **kwargs: None)
-    monkeypatch.setattr(Path, "chmod", lambda *args, **kwargs: None)
+
+    def refuse(*args: object, **kwargs: object) -> None:
+        raise AssertionError("the rights of a file must come from its creation")
+
+    monkeypatch.setattr(os, "chmod", refuse)
+    monkeypatch.setattr(os, "fchmod", refuse)
+    monkeypatch.setattr(Path, "chmod", refuse)
     previous = os.umask(0)
     yield
     os.umask(previous)

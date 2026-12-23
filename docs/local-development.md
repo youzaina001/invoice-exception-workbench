@@ -84,6 +84,12 @@ existing data, runtime settings and shared database lock identifiers keep their
 existing values; renaming alone needs no database migration. The PDF review
 feature adds local tables through the existing setup path.
 
+`make db` creates `.env`, `.env.setup` and the stored database password readable by
+you only. Earlier versions created them with the permissions of your umask, and an
+existing cluster keeps its admin password. If other accounts on the machine could
+read those files, stop `make db`, delete the `.pgdata` folder and run `make db`
+again. This gives the cluster new passwords and deletes its local cases.
+
 ## Verification
 
 ```bash
