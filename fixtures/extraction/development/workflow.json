@@ -1,7 +1,7 @@
 {
   "version": "1",
   "manifest_sha256": "47ca72da7cbdadd72cbc7a778770e8303ed05c841838a2a1c93f8541e042b358",
-  "code_sha256": "b00c973860daf837fc6f90af3f9513f214b6a8c3d43e3c3135d3853858a6e741",
+  "code_sha256": "8c4c649dcd8b0e165e5b42407c01985e2a713ac6759e6d5d5b00f0f9ccbb81d7",
   "core_revision": "ba683bb8343803771599f4d4287205a9b31fff0a",
   "policy": "confirm-unchanged-then-declared-source-replacement-v1",
   "expected": {

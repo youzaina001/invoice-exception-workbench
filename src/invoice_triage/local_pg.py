@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import secrets
 import socket
 import subprocess
@@ -17,6 +18,17 @@ def postgres_binary(name: str) -> str:
     if not exe.is_file():
         raise RuntimeError(f"bundled postgres binary missing: {exe}")
     return str(exe)
+
+
+def write_private_text(path: Path, content: str) -> None:
+    """Write a file that only its owner can read, from the moment it exists.
+
+    An older copy is removed first, because a rewrite would keep its permissions.
+    """
+    path.unlink(missing_ok=True)
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+    with os.fdopen(fd, "w", encoding="utf-8") as handle:
+        handle.write(content)
 
 
 def find_free_port() -> int:
@@ -62,9 +74,8 @@ class LocalPostgres:
             # it reads lives outside pgdata; the durable copy is written after.
             password = secrets.token_hex(16)
             pwfile = self.pgdata.with_name(f"{self.pgdata.name}.initdb-password")
-            pwfile.write_text(password, encoding="utf-8")
-            pwfile.chmod(0o600)
             try:
+                write_private_text(pwfile, password)
                 subprocess.run(
                     [
                         postgres_binary("initdb"),
@@ -83,9 +94,7 @@ class LocalPostgres:
                 )
             finally:
                 pwfile.unlink(missing_ok=True)
-            stored = self._stored_password()
-            stored.write_text(password, encoding="utf-8")
-            stored.chmod(0o600)
+            write_private_text(self._stored_password(), password)
         subprocess.run(
             [
                 postgres_binary("pg_ctl"),

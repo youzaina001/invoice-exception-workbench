@@ -30,7 +30,8 @@ make run                                # 127.0.0.1:8101; optional PORT=8102
 
 Open `http://127.0.0.1:8101` in a browser. `make db` creates a password-protected
 local PostgreSQL cluster and writes generated role credentials to the ignored
-runtime `.env`. Keep the setup-only `.env.setup` separate. Existing clusters
+runtime `.env`. Keep the setup-only `.env.setup` separate. Each run replaces both
+files, and only your user account can read them. Existing clusters
 created before password authentication must be replaced with a fresh demo
 cluster; preserve any evidence you need before doing so.
 
@@ -82,6 +83,12 @@ Update imports from `ledgerlens` to `invoice_triage` and launch commands to
 existing data, runtime settings and shared database lock identifiers keep their
 existing values; renaming alone needs no database migration. The PDF review
 feature adds local tables through the existing setup path.
+
+`make db` creates `.env`, `.env.setup` and the stored database password readable by
+you only. Earlier versions created them with the permissions of your umask, and an
+existing cluster keeps its admin password. If other accounts on the machine could
+read those files, stop `make db`, delete the `.pgdata` folder and run `make db`
+again. This gives the cluster new passwords and deletes its local cases.
 
 ## Verification
 

@@ -8,7 +8,7 @@ from pathlib import Path
 
 from invoice_triage.db import setup_database
 from invoice_triage.governance import provision_governance_schema
-from invoice_triage.local_pg import LocalPostgres
+from invoice_triage.local_pg import LocalPostgres, write_private_text
 
 ROOT = Path(__file__).resolve().parent.parent
 
@@ -26,16 +26,16 @@ def main() -> None:
         admin_wh = pg.dsn(db="warehouse")
         creds = provision_governance_schema(admin_wh)
         intake = setup_database(admin_wh)
-        (ROOT / ".env").write_text(
+        write_private_text(
+            ROOT / ".env",
             f"INTAKE_DSN={intake.intake_dsn}\n"
             f"READ_DSN={creds.read_dsn}\n"
             f"AUDIT_DSN={creds.audit_dsn}\n"
             "LLM_MODE=stub\nAPPLY_MODE=off\nTRACE_POSTGRES=true\nTRACES_DIR=traces\n",
-            encoding="utf-8",
         )
-        (ROOT / ".env.setup").write_text(
+        write_private_text(
+            ROOT / ".env.setup",
             f"# Setup-only admin DSN. Never used at runtime.\nADMIN_DSN={admin_wh}\n",
-            encoding="utf-8",
         )
         print(
             f"Invoice Triage Postgres on 127.0.0.1:{args.port} (pgdata {args.pgdata})"
