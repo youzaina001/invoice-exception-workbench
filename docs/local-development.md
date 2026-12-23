@@ -30,7 +30,8 @@ make run                                # 127.0.0.1:8101; optional PORT=8102
 
 Open `http://127.0.0.1:8101` in a browser. `make db` creates a password-protected
 local PostgreSQL cluster and writes generated role credentials to the ignored
-runtime `.env`. Keep the setup-only `.env.setup` separate. Existing clusters
+runtime `.env`. Keep the setup-only `.env.setup` separate. Each run replaces both
+files, and only your user account can read them. Existing clusters
 created before password authentication must be replaced with a fresh demo
 cluster; preserve any evidence you need before doing so.
 
